@@ -93,7 +93,7 @@ class Project:
         self.photos = [i.path for i in ordered] + unknown
 
     # ------------------------------------------------------------ layout
-    def layout_request(self, infos: dict[Path, PhotoInfo]) -> tuple[LayoutRequest, list[Path]]:
+    def layout_request(self, infos: dict[Path, PhotoInfo], faces: dict[Path, list] | None = None) -> tuple[LayoutRequest, list[Path]]:
         paths = [p for p in self.active_photos() if p in infos]
         focus_idx = {i for i, p in enumerate(paths) if p in self.focus}
         req = LayoutRequest(
@@ -109,8 +109,21 @@ class Project:
             shape=self.shape_spec,
             max_angle=self.max_angle,
             columns=(self.columns or None) if self.layout_kind == "grid" else None,
+            faces=[faces.get(p, []) for p in paths] if faces and self.style.smart_crop else None,
         )
         return req, paths
+
+    def crop_for(self, path: Path, cell_aspect: float, info: PhotoInfo | None, faces: list | None = None) -> Crop:
+        """The crop actually shown: the one set by hand, else the smart crop around
+        the faces (if enabled), else centred."""
+        crop = self.crops.get(path)
+        if crop is not None:
+            return crop
+        if not faces or info is None or not self.style.smart_crop:
+            return Crop()
+        from .faces import auto_crop
+
+        return auto_crop(info.width, info.height, cell_aspect, faces)
 
     def geometry_key(self) -> list:
         """What the cell positions depend on besides the photos: page size, zones,
@@ -135,15 +148,15 @@ class Project:
         for c in self.cells:
             info = infos.get(c.path)
             if info is not None:
-                zoom = self.crops[c.path].zoom if c.path in self.crops else 1.0
+                zoom = self.crops[c.path].zoom if c.path in self.crops else 1.0  # smart crops never zoom
                 out.append(cell_dpi(info.width, info.height, c.rect, self.style.border_mm, zoom, frame=self.frame))
         return out
 
-    def relayout(self, infos: dict[Path, PhotoInfo]) -> None:
+    def relayout(self, infos: dict[Path, PhotoInfo], faces: dict[Path, list] | None = None) -> None:
         """Recompute the cells synchronously with the stored kind, seed and variant."""
         from .layout import suggest
 
-        req, paths = self.layout_request(infos)
+        req, paths = self.layout_request(infos, faces)
         if not paths:
             self.cells = []
             return
@@ -160,8 +173,11 @@ class Project:
         self.shape_box = layout.shape_box
         self.layout_key = self.geometry_key()
 
-    def render_inputs(self, infos: dict[Path, PhotoInfo]) -> tuple[Layout, list[PhotoInfo], dict[int, Crop]]:
-        """Translate the project into arguments for :func:`render.render`."""
+    def render_inputs(
+        self, infos: dict[Path, PhotoInfo], faces: dict[Path, list] | None = None
+    ) -> tuple[Layout, list[PhotoInfo], dict[int, Crop]]:
+        """Translate the project into arguments for :func:`render.render`
+        (with smart crops for cells whose crop was not set by hand)."""
         cells = [c for c in self.cells if c.path in infos]
         photos = [infos[c.path] for c in cells]
         layout = Layout(
@@ -172,7 +188,14 @@ class Project:
             shape=self.shape,
             shape_box=self.shape_box,
         )
-        crops = {i: self.crops[c.path] for i, c in enumerate(cells) if c.path in self.crops}
+        from .layout import photo_area
+
+        crops = {}
+        for i, c in enumerate(cells):
+            aspect = photo_area(c.rect, self.style.border_mm, self.frame).aspect
+            crop = self.crop_for(c.path, aspect, infos[c.path], (faces or {}).get(c.path))
+            if crop != Crop():
+                crops[i] = crop
         return layout, photos, crops
 
     def swap_cells(self, a: int, b: int) -> None:

@@ -296,6 +296,7 @@ def export_calendar(
     infos: dict[Path, PhotoInfo],
     fmt: str = "jpg",
     progress: Callable[[int, int], None] | None = None,
+    faces: dict[Path, list] | None = None,
 ) -> list[PageExport]:
     """Export every page with photos as ``00_Deckblatt.jpg`` … into ``folder``.
 
@@ -314,10 +315,10 @@ def export_calendar(
             results.append(PageExport(i, None, f"{len(missing)} Fotos fehlen (z. B. {missing[0].name})"))
             continue
         if page.needs_relayout():
-            page.relayout(infos)
+            page.relayout(infos, faces)
         if not page.cells:
             continue
-        layout, photos, crops = page.render_inputs(infos)
+        layout, photos, crops = page.render_inputs(infos, faces)
         path = folder / f"{page_stem(i)}.{fmt}"
         try:
             report = export(path, page.profile, layout, photos, crops, page.style, page.quality, page.thresholds)

@@ -21,7 +21,7 @@ from PIL import Image
 
 from .photos import PhotoInfo, file_key, load_proxy
 
-ANALYSIS_VERSION = 1
+ANALYSIS_VERSION = 2  # 2: faces
 ANALYSIS_SIZE = 1024
 
 
@@ -35,6 +35,7 @@ class Metrics:
     mean: float  # mean luminance 0..255
     contrast: float  # luminance standard deviation
     phash: str  # 64-bit perceptual hash, hex
+    faces: list = field(default_factory=list)  # [x, y, w, h, score], normalised, largest first
 
 
 @dataclass
@@ -76,7 +77,16 @@ def measure(img: Image.Image) -> Metrics:
     dark = float(np.count_nonzero(gray <= 8)) / total
     bright = float(np.count_nonzero(gray >= 247)) / total
     ph = str(imagehash.phash(Image.fromarray(gray)))
-    return Metrics(sharp, dark, bright, float(gray.mean()), float(gray.std()), ph)
+    from .faces import detect_faces
+
+    faces = detect_faces(rgb if max(rgb.shape[:2]) <= 1400 else _shrink(rgb, ANALYSIS_SIZE))
+    return Metrics(sharp, dark, bright, float(gray.mean()), float(gray.std()), ph, faces)
+
+
+def _shrink(rgb: np.ndarray, size: int) -> np.ndarray:
+    h, w = rgb.shape[:2]
+    s = size / max(h, w)
+    return cv2.resize(rgb, (max(1, round(w * s)), max(1, round(h * s))), interpolation=cv2.INTER_AREA)
 
 
 def hamming(a: str, b: str) -> int:

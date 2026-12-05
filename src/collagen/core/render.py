@@ -49,6 +49,7 @@ class Style:
     border_color: str = "#ffffff"
     radius_mm: float = 0.0
     shadow: bool = False
+    smart_crop: bool = True  # keep detected faces in the picture
     background: Background = field(default_factory=Background)
 
     def to_dict(self) -> dict:

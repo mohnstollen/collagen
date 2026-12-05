@@ -481,3 +481,96 @@ def test_export_calendar_names_and_relayout(calendar_dir, tmp_path):
     with Image.open(out / "01_Januar.jpg") as im:
         assert im.size == (units.mm_to_px(60, 100), units.mm_to_px(60, 100))
     assert "01_Januar" in export_summary(results, out)
+
+
+def test_auto_crop_keeps_faces_in_view():
+    from collagen.core.faces import auto_crop, face_cut
+    from collagen.core.render import Crop
+
+    # 3:2 landscape, face at the right edge, square cell -> window moves right
+    c = auto_crop(3000, 2000, 1.0, [[0.8, 0.3, 0.1, 0.15, 0.95]])
+    x0, _y0, x1, _y1 = crop_box(3000, 2000, 1.0, c)
+    assert x0 <= 0.8 * 3000 and x1 >= 0.9 * 3000
+    # portrait into a wide cell: face near the top stays visible incl. hair
+    c = auto_crop(2000, 3000, 1.6, [[0.4, 0.08, 0.2, 0.13, 0.9]])
+    _x0, y0, _x1, y1 = crop_box(2000, 3000, 1.6, c)
+    assert y0 <= 0.08 * 3000 and y1 >= 0.21 * 3000
+    # no faces or same aspect: centred
+    assert auto_crop(3000, 2000, 1.0, []) == Crop()
+    assert auto_crop(3000, 2000, 1.5, [[0.8, 0.3, 0.1, 0.15, 0.9]]) == Crop()
+    # two people far apart cannot both fit into a narrow cell
+    two = [[0.05, 0.3, 0.1, 0.15, 0.9], [0.85, 0.3, 0.1, 0.15, 0.9]]
+    assert face_cut(1.5, 0.5, two) == pytest.approx(0.5, abs=0.05)
+    assert face_cut(1.5, 1.4, two) == 0.0
+    # the bigger face wins when only one fits
+    big_small = [[0.05, 0.3, 0.2, 0.3, 0.9], [0.85, 0.3, 0.05, 0.08, 0.9]]
+    c = auto_crop(3000, 2000, 0.5, big_small)
+    assert c.cx < 0.5
+
+
+def test_layout_avoids_cutting_faces():
+    from collagen.core.layout import Cell, Layout, assign, score_layout
+
+    # two 3:2 photos; photo 0 shows two people at its left and right edges
+    sizes = [(3000, 2000), (3000, 2000)]
+    faces = [[[0.02, 0.4, 0.08, 0.15, 0.9], [0.90, 0.4, 0.08, 0.15, 0.9]], []]
+    wide, tall = Rect(0, 0, 300, 200), Rect(0, 210, 100, 150)
+    req = _request(sizes, faces=faces)
+    cells = assign([0, 1], [wide, tall], req)
+    assert next(c for c in cells if c.photo == 0).rect == wide
+    assert req.face_cut(0, tall.aspect) > 0.3 and req.face_cut(0, wide.aspect) == 0.0
+    good = Layout("x", [Cell(wide, 0), Cell(tall, 1)])
+    bad = Layout("x", [Cell(wide, 1), Cell(tall, 0)])
+    assert score_layout(good, req) < score_layout(bad, req)
+    plain = _request(sizes)
+    assert score_layout(good, plain) == pytest.approx(score_layout(bad, plain))
+
+
+def test_project_smart_crop_and_hand_crop(photo_dir):
+    from collagen.core.layout import photo_area
+    from collagen.core.project import Project, read_infos
+
+    files = scan_folder(photo_dir)
+    infos, _ = read_infos(files)
+    prj = Project()
+    prj.add_photos(files, infos)
+    req, paths = prj.layout_request(infos)
+    prj.apply_layout(suggest(req, "grid", 0)[0], paths)
+    faces = {c.path: [[0.0, 0.0, 0.08, 0.1, 0.9]] for c in prj.cells}  # top left corner
+    layout, photos, crops = prj.render_inputs(infos, faces)
+    for i, c in enumerate(prj.cells):
+        aspect = photo_area(c.rect, 0, "plain").aspect
+        expected = prj.crop_for(c.path, aspect, infos[c.path], faces[c.path])
+        assert crops.get(i, Crop()) == expected
+    moved = [i for i in crops if crops[i].cx < 0.5 or crops[i].cy < 0.5]
+    assert moved  # at least one cell is cropped towards the faces
+
+    # a crop set by hand wins; switching smart crop off centres the rest
+    p0 = prj.cells[moved[0]].path
+    prj.crops[p0] = Crop(1.3, 0.7, 0.6)
+    _l, _p, crops = prj.render_inputs(infos, faces)
+    assert crops[moved[0]] == Crop(1.3, 0.7, 0.6)
+    prj.style.smart_crop = False
+    _l, _p, crops = prj.render_inputs(infos, faces)
+    assert crops == {moved[0]: Crop(1.3, 0.7, 0.6)}
+    req, _ = prj.layout_request(infos, faces)
+    assert req.faces is None
+
+
+def test_face_detection_runs_and_is_cached(tmp_path):
+    import numpy as np
+
+    from collagen.core import faces as facemod
+    from collagen.core.analysis import AnalysisCache, measure_file
+
+    assert facemod.available()
+    assert facemod.detect_faces(np.zeros((300, 400, 3), dtype=np.uint8)) == []
+    path = make_photo(tmp_path / "x.jpg")
+    cache = AnalysisCache(tmp_path / "a.sqlite")
+    m = measure_file(path, cache)
+    assert m.faces == []
+    m.faces = [[0.1, 0.1, 0.2, 0.2, 0.9]]
+    from collagen.core.photos import file_key
+
+    cache.put(file_key(path), m)
+    assert measure_file(path, cache).faces == [[0.1, 0.1, 0.2, 0.2, 0.9]]

@@ -77,6 +77,8 @@ class PageBar(QListWidget):
         self.itemClicked.connect(lambda it: self.pageChosen.emit(self.row(it)))
         self._cal: Calendar | None = None
         self._marks: dict[int, tuple[str | None, bool]] = {}
+        self.infos: dict = {}
+        self.faces: dict = {}
         self._timer = QTimer(self, singleShot=True, interval=400)
         self._timer.timeout.connect(self.refresh_icons)
         thumbs.ready.connect(lambda _p: self._timer.start() if self.isVisible() else None)
@@ -121,7 +123,7 @@ class PageBar(QListWidget):
             return
         for i, page in enumerate(self._cal.pages):
             status, warn = self._marks.get(i, (None, False))
-            pix = _decorate(page_pixmap(page, self.thumbs, self.icon), status, warn)
+            pix = _decorate(page_pixmap(page, self.thumbs, self.icon, self.infos, self.faces), status, warn)
             self.item(i).setIcon(QIcon(pix))
 
     # drops from the pool ------------------------------------------
@@ -154,10 +156,11 @@ class OverviewDialog(QDialog):
 
     SIZE = 230
 
-    def __init__(self, cal: Calendar, thumbs, marks, parent=None):
+    def __init__(self, cal: Calendar, thumbs, marks, parent=None, infos: dict | None = None, faces: dict | None = None):
         super().__init__(parent)
         self.setWindowTitle("Gesamtvorschau – Kalender")
         self.cal, self.thumbs, self.marks = cal, thumbs, marks
+        self.infos, self.faces = infos or {}, faces or {}
         self.chosen = -1
         lay = QVBoxLayout(self)
         self.list = QListWidget()
@@ -195,7 +198,7 @@ class OverviewDialog(QDialog):
     def refresh_icons(self) -> None:
         for i, page in enumerate(self.cal.pages):
             status, warn = self.marks.get(i, (None, False))
-            pix = _decorate(page_pixmap(page, self.thumbs, self.SIZE), status, warn)
+            pix = _decorate(page_pixmap(page, self.thumbs, self.SIZE, self.infos, self.faces), status, warn)
             self.list.item(i).setIcon(QIcon(pix))
 
     def _choose(self, item: QListWidgetItem) -> None:

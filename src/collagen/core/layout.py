@@ -126,6 +126,20 @@ class LayoutRequest:
     columns: int | None = None  # fixed column count for the grid (None = automatic)
     shape: ShapeSpec | None = None  # for kind "shape"
     max_angle: float = 10.0  # rotation range for scatter/polaroid
+    faces: list | None = None  # per photo: detected faces (smart crop), see core.faces
+    _cut_memo: dict = field(default_factory=dict, repr=False, compare=False)
+
+    def face_cut(self, photo: int, cell_aspect: float) -> float:
+        """Share of the faces of ``photo`` that a cell of this aspect must cut off."""
+        if not self.faces or not self.faces[photo]:
+            return 0.0
+        key = (photo, round(cell_aspect, 3))
+        v = self._cut_memo.get(key)
+        if v is None:
+            from .faces import face_cut
+
+            v = self._cut_memo[key] = face_cut(self.aspects[photo], cell_aspect, self.faces[photo])
+        return v
 
     @property
     def n(self) -> int:
@@ -209,9 +223,11 @@ def score_layout(layout: Layout, req: LayoutRequest) -> float:
     cells = layout.cells
     if not cells:
         return float("inf")
-    crops, res, zones, areas = [], [], [], []
+    crops, res, zones, areas, cuts = [], [], [], [], []
     for c in cells:
         crops.append(crop_loss(req.aspects[c.photo], c.rect.aspect))
+        if req.faces:
+            cuts.append(req.face_cut(c.photo, photo_area(c.rect, req.border, layout.frame).aspect))
         pw, ph = req.pixel_sizes[c.photo]
         res.append(_res_penalty(cell_dpi(pw, ph, c.rect, req.border, frame=layout.frame), req.thresholds))
         zones.append(zone_overlap(c.rect, req.zones))
@@ -231,6 +247,7 @@ def score_layout(layout: Layout, req: LayoutRequest) -> float:
         + 2.0 * (sum(zones) / n + 0.5 * max(zones))
         + 2.0 * balance
         + 2.0 * focus_pen
+        + (4.0 * (sum(cuts) / n + 0.5 * max(cuts)) if cuts else 0.0)
     )
 
 
@@ -246,6 +263,7 @@ def assign(photos: list[int], rects: list[Rect], req: LayoutRequest) -> list[Cel
         pw, ph = req.pixel_sizes[p]
         c = 3.0 * crop_loss(req.aspects[p], rect.aspect)
         c += 2.0 * _res_penalty(cell_dpi(pw, ph, rect, req.border), req.thresholds)
+        c += 4.0 * req.face_cut(p, rect.aspect)
         if p in req.focus and r != largest:
             c += 2.0 * (1.0 - rect.area / rects[largest].area)
         return c
@@ -587,6 +605,8 @@ def score_free(layout: Layout, req: LayoutRequest) -> float:
         + 1.5 * max(0.0, 0.9 - coverage)
         + 2.0 * (sum(res) / n + 0.5 * max(res))
         + 2.0 * (sum(zone_hits) / n)
+        + 4.0 * (sum(cuts) / n if (cuts := [req.face_cut(c.photo, photo_area(c.rect, req.border, layout.frame).aspect)
+                                             for c in cells]) else 0.0)
     )
 
 

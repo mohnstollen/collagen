@@ -121,6 +121,16 @@ Bei *Kreuz und quer* und *Polaroid* ist **Schatten** (unter Gestaltung) automati
 **Neu würfeln** ergibt eine neue Streuung. Bei *Form* bleibt der Hintergrund außerhalb der Form
 frei – eine Hintergrundfarbe unter Gestaltung lässt die Form gut hervortreten.
 
+### Smart Crop (Gesichter)
+
+Collagen erkennt Gesichter beim Analysieren der Fotos (lokal, ohne Internet) und
+- wählt den Bildausschnitt so, dass Gesichter samt Haaren und Kinn im Feld bleiben,
+- bevorzugt Layouts, in denen Gruppenfotos ein passendes Feld bekommen statt Köpfe abzuschneiden.
+
+Ein von Hand verschobener oder gezoomter Ausschnitt hat immer Vorrang; **Doppelklick** bzw.
+Taste `0` setzt ihn wieder auf den automatischen Ausschnitt zurück. Abschalten lässt sich das
+unter *Gestaltung → Gesichter im Bild halten (Smart Crop)*.
+
 ### Ampel (Auflösung)
 
 Jedes Foto bekommt einen Punkt: **grün** ab 200 dpi, **gelb** ab 120 dpi, **rot** darunter

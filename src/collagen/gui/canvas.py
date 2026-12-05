@@ -141,7 +141,9 @@ class CellItem(QGraphicsItem):
         return photo_area(self.cell.rect, prj.style.border_mm, prj.frame)
 
     def crop(self) -> Crop:
-        return self.view.project.crops.get(self.cell.path, Crop())
+        """Crop set by hand, else the smart crop around detected faces."""
+        prj = self.view.project
+        return prj.crop_for(self.cell.path, self.inner().aspect, self.info, self.view.faces.get(self.cell.path))
 
     def boundingRect(self) -> QRectF:
         return self.rect().adjusted(-1, -1, 4, 4)  # room for the shadow
@@ -455,6 +457,7 @@ class CanvasView(QGraphicsView):
         self.proxies = proxies
         self.project: Project | None = None
         self.infos: dict[Path, PhotoInfo] = {}
+        self.faces: dict[Path, list] = {}  # detected faces for the smart crop
         self.selected = -1
         self.show_guides = True
         self.show_zones = True

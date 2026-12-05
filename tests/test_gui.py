@@ -369,3 +369,36 @@ def test_new_calendar_dialog(app, win, calendar_dir, monkeypatch):
     win.new_calendar()
     wait(app, lambda: not win._layout_running and win.layout_busy.text() == "")
     assert win.calendar is not None and len(win.calendar.pages[1].cells) == 4
+
+
+def test_smart_crop_on_canvas(app, win, photo_dir):
+    from collagen.core.render import Crop
+
+    w = win
+    open_and_fill(app, w, photo_dir)
+    wait(app, lambda: not w._analysis_running)
+    # pretend the analysis found a face in the top left corner of every photo
+    for p in w.project.photos:
+        w.metrics[p].faces = [[0.0, 0.0, 0.08, 0.1, 0.9]]
+    w._reassess()
+    assert set(w.canvas.faces) == set(w.project.photos)
+    crops = [item.crop() for item in w.canvas._cells]
+    assert any(c != Crop() for c in crops) and not w.project.crops  # nothing stored, computed on the fly
+    moved = next(i for i, c in enumerate(crops) if c != Crop())
+    assert crops[moved].cx <= 0.5 and crops[moved].cy <= 0.5
+
+    # a hand-set crop wins, "reset" goes back to the smart crop
+    path = w.project.cells[moved].path
+    w._on_crop(moved, Crop(1.5, 0.8, 0.8), True, None, False)
+    assert w.canvas._cells[moved].crop() == Crop(1.5, 0.8, 0.8)
+    w.canvas.select(moved)
+    w.reset_crop()
+    assert path not in w.project.crops and w.canvas._cells[moved].crop() == crops[moved]
+
+    # switching smart crop off centres the photos again (undoable)
+    w.smart_crop.setChecked(False)
+    assert all(item.crop() == Crop() for item in w.canvas._cells)
+    w.undo.undo()
+    c = w.canvas._cells[moved].crop()
+    assert w.project.style.smart_crop
+    assert (c.cx, c.cy) == pytest.approx((crops[moved].cx, crops[moved].cy), abs=1e-4)

@@ -18,10 +18,10 @@ def background_color(prj: Project) -> QColor:
     return QColor(bg.color if bg.kind in ("color", "gradient") else "#9aa0a6")
 
 
-def layout_pixmap(prj: Project, lay: Layout, paths: list[Path], proxies, size: int, crops: dict | None = None) -> QPixmap:
+def layout_pixmap(prj: Project, lay: Layout, paths: list[Path], proxies, size: int, crop_for=None) -> QPixmap:
     """Paint ``lay`` (cells refer to ``paths`` by index) into a square pixmap.
 
-    ``crops`` maps a path to its :class:`Crop`, so pages show the chosen detail."""
+    ``crop_for(path, aspect)`` returns the :class:`Crop` to show (hand-set or smart crop)."""
     cw, ch = prj.profile.canvas_width_mm, prj.profile.canvas_height_mm
     b = prj.profile.bleed_mm
     scale = size / max(cw, ch)
@@ -59,7 +59,7 @@ def layout_pixmap(prj: Project, lay: Layout, paths: list[Path], proxies, size: i
         path = paths[cell.photo]
         img = proxies.get(path)
         if img is not None:
-            crop = (crops or {}).get(path) or Crop()
+            crop = crop_for(path, photo.width() / photo.height()) if crop_for else Crop()
             z = max(1.0, crop.zoom)
             tw, th = max(1, round(photo.width() * scale * z)), max(1, round(photo.height() * scale * z))
             scaled = img.scaled(tw, th, Qt.AspectRatioMode.KeepAspectRatioByExpanding,
@@ -78,11 +78,16 @@ def layout_pixmap(prj: Project, lay: Layout, paths: list[Path], proxies, size: i
     return pix
 
 
-def page_pixmap(prj: Project, proxies, size: int) -> QPixmap:
+def crop_source(prj: Project, infos: dict, faces: dict):
+    """``crop_for`` for :func:`layout_pixmap`: the crops the canvas would show."""
+    return lambda path, aspect: prj.crop_for(path, aspect, infos.get(path), faces.get(path))
+
+
+def page_pixmap(prj: Project, proxies, size: int, infos: dict | None = None, faces: dict | None = None) -> QPixmap:
     """Preview of a project's current collage."""
     lay = Layout("custom", [], frame=prj.frame, shape=prj.shape, shape_box=prj.shape_box)
     from ..core.layout import Cell
 
     lay.cells = [Cell(c.rect, i, c.angle) for i, c in enumerate(prj.cells)]
     paths = [c.path for c in prj.cells]
-    return layout_pixmap(prj, lay, paths, proxies, size, prj.crops)
+    return layout_pixmap(prj, lay, paths, proxies, size, crop_source(prj, infos or {}, faces or {}))

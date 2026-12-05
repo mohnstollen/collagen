@@ -39,7 +39,20 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--angle", type=float, default=10.0, help="max. Drehung für scatter/polaroid (Grad)")
     p.add_argument("--shadow", action="store_true", help="Schatten (Standard bei scatter/polaroid)")
     p.add_argument("--quality", type=int, default=95)
+    p.add_argument("--no-smart-crop", action="store_true", help="Gesichter beim Zuschnitt nicht berücksichtigen")
     return p
+
+
+def detect_faces_for(paths: list[Path]) -> dict[Path, list]:
+    """Faces per photo (uses the analysis cache of the GUI)."""
+    from .core.analysis import AnalysisCache, measure_many
+
+    try:
+        cache = AnalysisCache()
+    except Exception:  # noqa: BLE001 - works without cache
+        cache = None
+    metrics = measure_many(paths, cache)
+    return {p: m.faces for p, m in metrics.items() if m.faces}
 
 
 def main(argv: list[str]) -> int:
@@ -86,10 +99,22 @@ def main(argv: list[str]) -> int:
         shape=ShapeSpec(args.shape, args.text),
         max_angle=args.angle,
     )
+    faces = {} if args.no_smart_crop else detect_faces_for([p.path for p in photos])
+    if faces:
+        req.faces = [faces.get(p.path, []) for p in photos]
     layouts = suggest(req, args.layout, seed=args.seed, count=max(6, args.variant))
     layout = layouts[min(args.variant, len(layouts)) - 1]
-    print(f"{len(photos)} Fotos, Layout: {layout.label}")
-    report = export(args.output, profile, layout, photos, style=style, quality=args.quality, thresholds=th)
+    print(f"{len(photos)} Fotos, Layout: {layout.label}" + (f", Gesichter in {len(faces)} Fotos" if faces else ""))
+    crops = {}
+    if faces:
+        from .core.faces import auto_crop
+        from .core.layout import photo_area
+
+        for i, cell in enumerate(layout.cells):
+            info = photos[cell.photo]
+            aspect = photo_area(cell.rect, style.border_mm, layout.frame).aspect
+            crops[i] = auto_crop(info.width, info.height, aspect, faces.get(info.path))
+    report = export(args.output, profile, layout, photos, crops, style=style, quality=args.quality, thresholds=th)
     print(report.text())
     return 0
 
@@ -111,6 +136,7 @@ def build_calendar_parser() -> argparse.ArgumentParser:
     p.add_argument("--margin", type=float, default=0.0, help="Außenrand in mm")
     p.add_argument("--background", default="#ffffff", help="Hintergrundfarbe")
     p.add_argument("--quality", type=int, default=95)
+    p.add_argument("--no-smart-crop", action="store_true", help="Gesichter beim Zuschnitt nicht berücksichtigen")
     return p
 
 
@@ -149,7 +175,10 @@ def calendar_main(argv: list[str]) -> int:
         return 2
     if failed:
         print(f"{len(failed)} Dateien konnten nicht gelesen werden.", file=sys.stderr)
-    results = export_calendar(args.output, cal, infos,
+    faces = {} if args.no_smart_crop else detect_faces_for(list(infos))
+    if args.no_smart_crop:
+        cal.pages[0].style.smart_crop = False
+    results = export_calendar(args.output, cal, infos, faces=faces,
                               progress=lambda d, t: print(f"\rSeite {d}/{t} …", end="", file=sys.stderr, flush=True))
     print(file=sys.stderr)
     print(export_summary(results, args.output))

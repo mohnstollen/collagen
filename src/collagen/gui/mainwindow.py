@@ -63,7 +63,7 @@ from .pool import PhotoPool
 from .profiledialog import ProfileDialog
 from .theme import muted_style, warn_color
 from .proxies import ProxyCache
-from .thumbs import layout_pixmap
+from .thumbs import crop_source, layout_pixmap
 from .workers import run_async
 
 APP_TITLE = "Collagen"
@@ -348,6 +348,11 @@ class MainWindow(QMainWindow):
         self.border_color = color_button("#ffffff")
         self.radius = mm_spin(50)
         self.shadow = QCheckBox("Schatten")
+        self.smart_crop = QCheckBox("Gesichter im Bild halten (Smart Crop)")
+        self.smart_crop.setToolTip(
+            "Erkannte Gesichter bestimmen den Bildausschnitt und das Layout vermeidet Felder,\n"
+            "die Gesichter abschneiden würden. Von Hand verschobene Ausschnitte bleiben, wie sie sind."
+        )
         brow = QHBoxLayout()
         brow.addWidget(self.border)
         brow.addWidget(self.border_color)
@@ -371,6 +376,7 @@ class MainWindow(QMainWindow):
         sf.addRow("Rahmen", brow)
         sf.addRow("Eckenradius", self.radius)
         sf.addRow(self.shadow)
+        sf.addRow(self.smart_crop)
         sf.addRow("Hintergrund", self.bg_kind)
         self.bg_colors_label = QLabel("Farben")
         sf.addRow(self.bg_colors_label, crow)
@@ -504,6 +510,7 @@ class MainWindow(QMainWindow):
         self.shape_text.editingFinished.connect(self._on_shape)
         self.angle_spin.valueChanged.connect(self._on_angle)
         self.shadow.toggled.connect(lambda v: self._style_change("Schatten", "shadow", v, -1))
+        self.smart_crop.toggled.connect(lambda v: self._style_change("Smart Crop", "smart_crop", v, -1))
         self.keep_order.toggled.connect(self._on_keep_order)
         self.order_combo.activated.connect(self._on_order)
         self.collapse_series.toggled.connect(self.pool.set_collapse)
@@ -585,7 +592,7 @@ class MainWindow(QMainWindow):
         With ``apply`` the chosen variant replaces the cells; without, only the
         suggestion list is refreshed (after opening a project or undoing).
         """
-        req, paths = self.project.layout_request(self.infos)
+        req, paths = self.project.layout_request(self.infos, self.canvas.faces)
         self._layout_gen += 1
         gen = self._layout_gen
         if not paths:
@@ -986,6 +993,14 @@ class MainWindow(QMainWindow):
         paths = [p for p in self.project.photos if p in self.metrics and p in self.infos]
         qs = assess([self.infos[p] for p in paths], [self.metrics[p] for p in paths])
         self.ratings = dict(zip(paths, qs))
+        faces = {p: m.faces for p, m in self.metrics.items() if m.faces}
+        if faces != self.canvas.faces:
+            self.canvas.faces = faces
+            self.page_bar.faces = faces
+            self.canvas.refresh()
+            self._thumb_timer.start()
+            if self.calendar is not None:
+                self.page_bar.refresh_icons()
         if self.project.order == "quality":
             self.project.resort(self.infos, self._scores())
             self.pool.set_photos(self.project.photos, set(self.project.active_photos()), self.project.focus)
@@ -1296,7 +1311,7 @@ class MainWindow(QMainWindow):
             self._ignored_files.add(path)
         self.settings.setValue("lastExportDir", str(path.parent))
 
-        layout, photos, crops = self.project.render_inputs(self.infos)
+        layout, photos, crops = self.project.render_inputs(self.infos, self.canvas.faces)
         dlg = QProgressDialog("Collage wird in voller Auflösung berechnet …", None, 0, len(layout.cells), self)
         dlg.setWindowTitle("Export")
         dlg.setWindowModality(Qt.WindowModality.WindowModal)
@@ -1392,7 +1407,7 @@ class MainWindow(QMainWindow):
             dlg.setMinimumDuration(400)
             for n, page in enumerate(stale):
                 dlg.setValue(n)
-                page.relayout(self.infos)
+                page.relayout(self.infos, self.canvas.faces)
             dlg.close()
         for p in self.project.photos:
             self.proxies.request(p)
@@ -1409,7 +1424,7 @@ class MainWindow(QMainWindow):
             return
         if self._layout_running or self._pending_cmd is not None:
             # finish the layout of the page we leave before its result would be dropped
-            self.project.relayout(self.infos)
+            self.project.relayout(self.infos, self.canvas.faces)
             self._layout_gen += 1
             self._layout_running = False
             cmd = self._pending_cmd
@@ -1450,7 +1465,7 @@ class MainWindow(QMainWindow):
             target.excluded.difference_update(new)
             self.setCursor(Qt.CursorShape.WaitCursor)
             try:
-                target.relayout(self.infos)
+                target.relayout(self.infos, self.canvas.faces)
             finally:
                 self.unsetCursor()
 
@@ -1507,6 +1522,7 @@ class MainWindow(QMainWindow):
             "<p>Ordner oder Fotos aus dem Dateimanager ins Fenster ziehen,<br>"
             f"oder <b>Datei → Ordner öffnen …</b> weist der Seite „{name}“ einen Ordner zu.</p>"
         )
+        self.page_bar.infos = self.infos
         self.page_bar.set_calendar(cal, self._page_marks())
         dupes = cal.duplicates_on(cal.current) if cal.check_duplicates else {}
         if dupes:
@@ -1524,7 +1540,7 @@ class MainWindow(QMainWindow):
     def show_overview(self) -> None:
         if self.calendar is None:
             return
-        dlg = OverviewDialog(self.calendar, self.thumbs, self._page_marks(), self)
+        dlg = OverviewDialog(self.calendar, self.thumbs, self._page_marks(), self, self.infos, self.canvas.faces)
         if dlg.exec() and dlg.chosen >= 0:
             self.show_page(dlg.chosen)
 
@@ -1582,6 +1598,7 @@ class MainWindow(QMainWindow):
             folder_path,
             deepcopy(cal),
             dict(self.infos),
+            faces=dict(self.canvas.faces),
             on_done=done,
             on_error=failed,
             on_progress=lambda d, t: dlg.setValue(d),
@@ -1594,7 +1611,7 @@ class MainWindow(QMainWindow):
         widgets = [
             self.kind_combo, self.keep_order, self.order_combo, self.gap, self.margin, self.border, self.radius,
             self.bg_kind, self.bg_angle, self.th_green, self.th_yellow, self.quality, self.columns_spin,
-            self.shape_combo, self.shape_text, self.angle_spin, self.shadow,
+            self.shape_combo, self.shape_text, self.angle_spin, self.shadow, self.smart_crop,
         ]
         for w in widgets:
             w.blockSignals(True)
@@ -1606,6 +1623,7 @@ class MainWindow(QMainWindow):
         self.border.setValue(prj.style.border_mm)
         self.radius.setValue(prj.style.radius_mm)
         self.shadow.setChecked(prj.style.shadow)
+        self.smart_crop.setChecked(prj.style.smart_crop)
         self.shape_combo.setCurrentIndex(max(0, self.shape_combo.findData(prj.shape_spec.name)))
         self.shape_text.setText(prj.shape_spec.text)
         self.angle_spin.setValue(int(prj.max_angle))
@@ -1713,7 +1731,8 @@ class MainWindow(QMainWindow):
         self.sugg_list.clear()
         prj = self.project
         for i, lay in enumerate(self.suggestions):
-            pix = layout_pixmap(prj, lay, self.suggestion_paths, self.proxies, 96)
+            pix = layout_pixmap(prj, lay, self.suggestion_paths, self.proxies, 96,
+                                crop_source(prj, self.infos, self.canvas.faces))
             item = QListWidgetItem(QIcon(pix), lay.label)
             item.setToolTip(f"{lay.label} – Bewertung {lay.score:.2f} (kleiner ist besser)")
             self.sugg_list.addItem(item)

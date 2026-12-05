@@ -295,7 +295,7 @@ Entscheidung: vorerst unwichtig, da der Kalender-Editor des Anbieters selbst Tex
 | Priorität | Umfang |
 |---|---|
 | **MVP** | Formatangabe mm/px mit Profilen (vorbelegt nur Lidl A3 hoch, eigene Profile anlegbar), Drag & Drop, **eigene Auswahl per Ordner (Weg A) inkl. Kommandozeilen-Start und „Öffnen mit“**, Auto-Layout Raster/Mosaik/Hauptbild, Zoomen und Verschieben im Feld, Abstände/Rahmen/Hintergrund, Auflösungs-Ampel, Sicherheitszonen, JPEG/PNG-Export in sRGB, Projekt speichern, Rückgängig, **Vorauswahl Stufe 1:** Fotopool nach Qualität sortieren, Dubletten/Serien zusammenfassen, Unscharfes und Fehlbelichtetes markieren |
-| **Version 2** | **Vorauswahl Stufe 2:** automatische Auswahl von N Fotos mit Abwechslung und Ersatzkandidaten; Polaroid, Kreuz und quer, Formen (Herz …), Smart Crop mit Gesichtserkennung, Kalender-Serienmodus mit Batch-Export |
+| **Version 2** | **Vorauswahl Stufe 2:** automatische Auswahl von N Fotos mit Abwechslung und Ersatzkandidaten; ~~Polaroid, Kreuz und quer, Formen (Herz …), Smart Crop mit Gesichtserkennung, Kalender-Serienmodus mit Batch-Export~~ (umgesetzt, siehe 16) |
 | **Später** | Text und Sticker, Zeichnen, Ebenen-Mischmodi, eigene Masken, KI-Upscaling, CLIP-Ähnlichkeit/Ästhetik-Bewertung, PDF/TIFF, Mockup-Vorschau, CLI |
 
 ---
@@ -335,6 +335,7 @@ Entscheidung: vorerst unwichtig, da der Kalender-Editor des Anbieters selbst Tex
 | Export | JPEG (Qualität, 4:4:4) und PNG in exakter Pixelgröße, sRGB-ICC eingebettet, dpi-Metadaten, Exportbericht |
 | Projekt | `*.collagen` (JSON, relative Pfade), fehlende Dateien neu verknüpfen |
 | Vorauswahl Stufe 1 | Schärfe, Belichtung, Serien/Dubletten (pHash + Aufnahmezeit), Qualitätswert, Sortierung, „Serien zusammenfassen“, Sammelaktionen; Analyse im Hintergrund mit Cache |
+| Smart Crop | Gesichtserkennung (YuNet, OpenCV, lokal) in der Hintergrundanalyse mit Cache; automatischer Ausschnitt hält Gesichter samt Haaren und Kinn im Feld; Layout-Bewertung und Zuordnung vermeiden Felder, die Gesichter abschneiden; Handausschnitt hat Vorrang, Zurücksetzen führt zum Smart Crop; abschaltbar; auch in Export, CLI und Vorschauen |
 | Kalender-Serienmodus | 13 Seiten (Deckblatt, Januar–Dezember) in einer Projektdatei; Zuordnung über Unterordner (`01_Januar`, `Januar`, `2027-03` …) oder Aufnahmedatum (optional Jahr); gemeinsames Format, Gestaltung, Ampel und Exportqualität, Layout pro Seite; Seitenleiste mit Vorschau, Ampel und Doppelt-Warnung; Gesamtvorschau; Fotos per Drag & Drop auf andere Seiten; Warnung bei doppelten Fotos (abschaltbar); Batch-Export `00_Deckblatt.jpg` … mit Bericht; Seiten werden nach Format-/Abstandsänderungen automatisch neu angeordnet; Rückgängig über Seiten hinweg |
 | CLI | `collagen.sh render ORDNER -o datei.jpg`, `collagen.sh kalender HAUPTORDNER -o EXPORTORDNER` |
 
