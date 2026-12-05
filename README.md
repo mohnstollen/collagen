@@ -76,6 +76,23 @@ Ohne Kopieren: Fotos in gThumb markieren → Rechtsklick → **Öffnen mit → C
 | Exportieren | Strg+E |
 | Projekt speichern | Strg+S (Datei `*.collagen`) |
 
+### Layout-Arten
+
+Rechts unter **Layout → Art**:
+
+| Art | Was passiert |
+|---|---|
+| Automatisch | probiert Raster, Mosaik und Hauptbild und schlägt die besten vor |
+| Raster / Mosaik / Hauptbild | gleichmäßiges Gitter, Zeilen mit gleicher Höhe, ein großes Foto mit kleinen daneben |
+| **Nebeneinander** | alle Fotos in einer Reihe oder Spalte (oder zwei Reihen), gut für Panoramas |
+| **Kreuz und quer** | Fotos leicht gedreht und überlappend verteilt; **Drehung bis** legt den Winkel fest |
+| **Polaroid** | weiße Karten mit breitem unteren Rand, als „gestreut“ oder „geordnet“ |
+| **Form** | Fotos füllen ein **Herz**, einen **Kreis**, einen **Stern** oder einen **Text** (z. B. „2027“) |
+
+Bei *Kreuz und quer* und *Polaroid* ist **Schatten** (unter Gestaltung) automatisch an. Jedes
+**Neu würfeln** ergibt eine neue Streuung. Bei *Form* bleibt der Hintergrund außerhalb der Form
+frei – eine Hintergrundfarbe unter Gestaltung lässt die Form gut hervortreten.
+
 ### Ampel (Auflösung)
 
 Jedes Foto bekommt einen Punkt: **grün** ab 200 dpi, **gelb** ab 120 dpi, **rot** darunter
@@ -106,9 +123,11 @@ Eigene Profile liegen in `~/.config/collagen/profiles/` und lassen sich im- und 
 
 ```bash
 ~/collagen/collagen.sh render ~/Bilder/Collage_Januar -o ~/Bilder/Januar.jpg --layout mosaic --gap 4
+~/collagen/collagen.sh render ~/Bilder/Collage_Februar -o ~/Bilder/Februar.jpg --layout shape --shape heart --background '#f3e6e6'
+~/collagen/collagen.sh render ~/Bilder/Collage_März -o ~/Bilder/März.jpg --layout polaroid --angle 8
 ```
 
-`--help` zeigt alle Optionen (Layout, Variante, Abstand, Rand, Rahmen, Hintergrund, Profil).
+`--help` zeigt alle Optionen (Layout, Variante, Form, Text, Drehung, Schatten, Abstand, Rand, Rahmen, Hintergrund, Profil).
 
 ## Entwicklung
 

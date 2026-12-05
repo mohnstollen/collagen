@@ -328,13 +328,13 @@ Entscheidung: vorerst unwichtig, da der Kalender-Editor des Anbieters selbst Tex
 | Profile | Lidl A3 hoch vorbelegt (Endformat, Sperrzonen geschätzt), eigene Profile mit Eingabe in mm oder px, Seitenverhältnis-Sperre und Schnellwahl, Import/Export |
 | Import | Ordner (Weg A) füllt den Fotopool; Fotos per Drag & Drop in die Collage (Strg: ersetzen), ×-Knopf zum Entfernen; Ordner per Drag & Drop, Dialog, Kommandozeile, „Öffnen mit“ (`install-desktop.sh`); JPEG, PNG, WebP, TIFF, HEIC; EXIF-Drehung und -Datum; ICC-Profile und Display P3 → sRGB |
 | Ordner beobachten | neue Fotos erscheinen automatisch im Fotopool, gelöschte verschwinden; Ausschnitte bleiben erhalten |
-| Layouts | Raster (auch feste Spaltenzahl), Mosaik, Hauptbild; Vorschläge mit Vorschau, „Neu würfeln“ per Seed, Reihenfolge optional beibehalten; Sperrzonen, Auflösung und Hauptbild fließen in die Bewertung ein |
+| Layouts | Raster (auch feste Spaltenzahl), Mosaik, Hauptbild, Nebeneinander, Kreuz und quer (Drehwinkel einstellbar), Polaroid (gestreut/geordnet), Formen (Herz, Kreis, Stern, Text/Zahl wie „2027“); Vorschläge mit Vorschau, „Neu würfeln“ per Seed, Reihenfolge optional beibehalten; Sperrzonen, Auflösung und Hauptbild fließen in die Bewertung ein |
 | Bearbeitung | Zoomen/Verschieben im Feld, Tauschen (Strg+Ziehen), Ersetzen aus dem Pool oder Dateimanager, Hauptbild, Rückgängig/Wiederholen |
-| Gestaltung | Abstand, Außenrand, Rahmen (Breite, Farbe), Eckenradius, Hintergrund (Farbe, Verlauf, Bild, Unschärfe aus Foto) |
+| Gestaltung | Abstand, Außenrand, Rahmen (Breite, Farbe), Eckenradius, Schatten, Hintergrund (Farbe, Verlauf, Bild, Unschärfe aus Foto) |
 | Prüfung | Ampel pro Foto und gesamt, Schwellen einstellbar, Hilfslinien für Beschnitt/Sicherheitsabstand/Sperrzonen |
 | Export | JPEG (Qualität, 4:4:4) und PNG in exakter Pixelgröße, sRGB-ICC eingebettet, dpi-Metadaten, Exportbericht |
 | Projekt | `*.collagen` (JSON, relative Pfade), fehlende Dateien neu verknüpfen |
 | Vorauswahl Stufe 1 | Schärfe, Belichtung, Serien/Dubletten (pHash + Aufnahmezeit), Qualitätswert, Sortierung, „Serien zusammenfassen“, Sammelaktionen; Analyse im Hintergrund mit Cache |
 | CLI | `collagen.sh render ORDNER -o datei.jpg` |
 
-**Noch nicht umgesetzt (bewusst nach dem MVP):** Felder sperren und Rest neu verteilen, automatisches Speichern, Zoomstufe „100 % Druckgröße“ und Druckprobe, maximale Dateigröße beim Export, eigener Hell/Dunkel-Umschalter (die App folgt dem Desktop-Design), Schatten, alles aus Version 2 und „Später“.
+**Noch nicht umgesetzt (bewusst nach dem MVP):** Felder sperren und Rest neu verteilen, automatisches Speichern, Zoomstufe „100 % Druckgröße“ und Druckprobe, maximale Dateigröße beim Export, eigener Hell/Dunkel-Umschalter (die App folgt dem Desktop-Design), Polaroid-Beschriftung und Klebeband-Deko, eigene Formen (SVG/PNG), Fotos frei drehen und verschieben, alles aus Version 2 und „Später“.

@@ -292,3 +292,107 @@ def test_quality_analysis(tmp_path):
     assert q["s1"].best_in_group != q["s1_kopie"].best_in_group
     assert q["s4"].group is None
     assert q["s2"].score > q["s2_unscharf"].score
+
+
+@pytest.mark.parametrize("n", [1, 2, 5, 9])
+def test_strip_fills_area_without_overlap(n):
+    sizes = [(4032, 3024)] * n
+    for lay in suggest(_request(sizes, gap=3), "strip"):
+        assert lay.kind == ("strip" if n > 1 else "grid")
+        assert sorted(c.photo for c in lay.cells) == list(range(n))
+        for c in lay.cells:
+            r = c.rect
+            assert r.x >= -1e-6 and r.y >= -1e-6 and r.x + r.w <= 300 + 1e-6 and r.y + r.h <= 300 + 1e-6
+
+
+@pytest.mark.parametrize("kind", ["scatter", "polaroid"])
+@pytest.mark.parametrize("n", [1, 4, 12])
+def test_free_layouts_stay_on_page(kind, n):
+    from collagen.core.layout import rotated_half_extents
+
+    sizes = [(4032, 3024) if i % 2 else (3024, 4032) for i in range(n)]
+    req = _request(sizes, max_angle=12)
+    layouts = suggest(req, kind, seed=3)
+    assert layouts
+    for lay in layouts:
+        assert lay.kind == kind
+        assert (lay.frame == "polaroid") == (kind == "polaroid")
+        assert sorted(c.photo for c in lay.cells) == list(range(n))
+        for c in lay.cells:
+            assert abs(c.angle) <= 12 + 1e-6
+            hx, hy = rotated_half_extents(c.rect.w, c.rect.h, c.angle)
+            cx, cy = c.rect.x + c.rect.w / 2, c.rect.y + c.rect.h / 2
+            assert cx - hx >= -1e-6 and cy - hy >= -1e-6
+            assert cx + hx <= 300 + 1e-6 and cy + hy <= 300 + 1e-6
+    assert suggest(req, kind, seed=3)[0].signature() == layouts[0].signature()
+
+
+@pytest.mark.parametrize("shape", ["heart", "circle", "star", "text"])
+def test_shape_layout_cells_inside_shape_box(shape):
+    from collagen.core.shapes import ShapeSpec
+
+    n = 10
+    req = _request([(4032, 3024)] * n, shape=ShapeSpec(shape, "27"))
+    layouts = suggest(req, "shape")
+    assert layouts
+    for lay in layouts:
+        assert lay.kind == "shape" and lay.shape == ShapeSpec(shape, "27")
+        assert sorted(c.photo for c in lay.cells) == list(range(n))
+        b = lay.shape_box
+        for c in lay.cells:
+            r = c.rect
+            assert r.x >= b.x - 1e-6 and r.y >= b.y - 1e-6
+            assert r.x + r.w <= b.x + b.w + 1e-6 and r.y + r.h <= b.y + b.h + 1e-6
+
+
+def test_render_polaroid_and_heart(photo_dir):
+    import numpy as np
+
+    from collagen.core.render import Background
+    from collagen.core.shapes import ShapeSpec
+
+    profile = Profile("Test", 100, 100, 100)
+    files = scan_folder(photo_dir)
+    infos = [read_info(f) for f in files]
+    req = LayoutRequest([i.aspect for i in infos], [(i.width, i.height) for i in infos],
+                        content_area(profile, Style()), shape=ShapeSpec("heart"))
+    bg = Background("color", "#204060")
+    for kind in ("polaroid", "shape"):
+        lay = suggest(req, kind)[0]
+        img = np.asarray(render(profile, lay, infos, {}, Style(background=bg, shadow=True)).convert("RGB"))
+        assert img.shape[:2] == (units.mm_to_px(100, 100), units.mm_to_px(100, 100))
+        corner = img[2, 2]
+        assert abs(int(corner[0]) - 0x20) < 4 and abs(int(corner[2]) - 0x60) < 4  # background stays free
+        if kind == "polaroid":
+            assert (img.reshape(-1, 3) == np.array([0xfb, 0xfa, 0xf6])).all(axis=1).sum() > 100  # card colour
+
+
+def test_project_roundtrip_angle_and_shape(photo_dir, tmp_path):
+    from collagen.core.project import Project, read_infos
+    from collagen.core.shapes import ShapeSpec
+
+    files = scan_folder(photo_dir)
+    infos, _ = read_infos(files)
+    prj = Project()
+    prj.add_photos(files, infos)
+    prj.layout_kind = "polaroid"
+    req, paths = prj.layout_request(infos)
+    prj.apply_layout(suggest(req, "polaroid", seed=5)[0], paths)
+    assert any(c.angle for c in prj.cells)
+    path = tmp_path / "p.collagen"
+    prj.save(path)
+    loaded = Project.load(path)
+    assert loaded.frame == "polaroid"
+    assert [c.angle for c in loaded.cells] == pytest.approx([c.angle for c in prj.cells], abs=1e-3)
+
+    prj.layout_kind = "shape"
+    prj.shape_spec = ShapeSpec("text", "2027")
+    req, paths = prj.layout_request(infos)
+    prj.apply_layout(suggest(req, "shape")[0], paths)
+    prj.save(path)
+    loaded = Project.load(path)
+    assert loaded.shape_spec == ShapeSpec("text", "2027")
+    assert loaded.shape == ShapeSpec("text", "2027")
+    b1, b2 = loaded.shape_box, prj.shape_box
+    assert (b1.x, b1.y, b1.w, b1.h) == pytest.approx((b2.x, b2.y, b2.w, b2.h), abs=1e-3)
+    assert loaded.frame == "plain"
