@@ -1,0 +1,296 @@
+# Collage-Tool für Linux – Anforderungen
+
+Stand: 05.12.2026 · Status: Entwurf v2 (Entscheidungen aus Abschnitt 15 eingearbeitet)
+
+## 1. Ziel
+
+Ein Linux-taugliches Tool, das aus per Drag & Drop abgelegten Fotos automatisch druckfertige Collagen erzeugt. Die fertige Collage wird als **ein einzelnes Bild** in Kalender-Editoren (Lidl Fotos und andere Anbieter) eingesetzt. Druckqualität hat Vorrang vor Social-Media-Funktionen.
+
+### Leitprinzipien
+
+- **Druck zuerst:** Zielmaß in mm oder px, Auflösung wird laufend überwacht.
+- **Automatisch, aber korrigierbar:** Die App macht einen guten Vorschlag, der Nutzer passt nur noch an.
+- **Lokal und offline:** keine Cloud, keine Konten, Originale bleiben unverändert.
+- **Kalender-Workflow:** 12 (+1) Collagen in einheitlichem Stil effizient erstellen.
+
+---
+
+## 2. Zielformat und Druckqualität
+
+### 2.1 Formatangabe
+
+- Eingabe der Collagengröße wahlweise in **mm** (plus Ziel-dpi) oder in **Pixel**, jeweils mit automatischer Umrechnung
+  - Formel: `px = mm / 25,4 × dpi`
+  - Beispiel Lidl Wandkalender A3 hoch: 305,49 × 316,24 mm bei 300 dpi ergibt **3608 × 3735 px**
+- Seitenverhältnis sperren oder entsperren
+- **Format-Presets** (Anbieterprofile), vom Nutzer anleg- und editierbar
+  - Vorbelegt ist **nur** *Lidl Fotos – Wandkalender A3 hoch* (305,49 × 316,24 mm)
+  - Weitere Profile legt der Nutzer selbst an (Maße aus dem jeweiligen Editor); Import/Export von Profilen als Datei, damit sie sich teilen lassen
+  - Profil enthält: Maße, Beschnittzugabe, Sicherheitsabstand, Sperrzonen, optional max. Dateigröße
+- Standard-Seitenverhältnisse als Schnellwahl: 1:1, 4:5, 3:2, 2:1, 16:9, A-Formate
+
+### 2.2 Beschnitt und Sicherheitszonen
+
+- Einblendbare **Hilfslinien**: Endformat, Beschnittzugabe, Sicherheitsabstand
+- **Sperrzonen** pro Profil (z. B. Spiralbindung und Aufhängeloch oben mittig), die die Auto-Anordnung meidet
+- Warnung, wenn Gesichter im Beschnitt bzw. in einer Sperrzone liegen
+
+### 2.3 Auflösungsprüfung
+
+**Warum die Prüfung im Tool passieren muss:** Die Collage wird immer mit 300 dpi exportiert. Der Anbieter-Editor sieht deshalb ein perfektes Bild und warnt nie – auch wenn ein Foto darin stark vergrößert und unscharf ist. Die Ampel dieses Tools ist die einzige Stelle, an der das auffällt.
+
+- **Effektive Auflösung pro Foto** live berechnen und anzeigen:
+  `effektive dpi = sichtbare Pixel des Fotos im Feld / Feldbreite in Zoll` (Zoomen im Feld senkt den Wert)
+- **Ampel** pro Foto, Schwellen konfigurierbar. Standardwerte für Wandkalender:
+
+  | Stufe | Schwelle | Bedeutung |
+  |---|---|---|
+  | Grün | ≥ 200 dpi | auch aus 50 cm Abstand nicht von „perfekt“ zu unterscheiden |
+  | Gelb | 120–199 dpi | aus normalem Betrachtungsabstand (≥ 70 cm) unauffällig, aus der Nähe leicht weich |
+  | Rot | < 120 dpi | bereits aus normalem Abstand sichtbar unscharf oder pixelig |
+
+  Herleitung: Das Auge löst etwa 1 Bogenminute auf, das entspricht rund `3438 / Abstand in Zoll` dpi: 50 cm → ca. 175 dpi, 70 cm → ca. 125 dpi, 1 m → ca. 87 dpi.
+- Gesamtstatus der Collage (das schlechteste Foto bestimmt die Ampel)
+- Auto-Layout berücksichtigt die Auflösung: hochauflösende Fotos bekommen bevorzugt die großen Felder
+- Zusätzlich zur Pixelzahl die **gemessene Schärfe** (siehe 3.1) einbeziehen: ein leicht unscharfes Foto im größten Feld ebenfalls kennzeichnen
+- Hinweis bei typischen „Kleinbildern“: WhatsApp-/Messenger-Bilder (~1600 px lange Kante), Vorschaubilder aus Cloud-Downloads, Screenshots
+- Kein stilles Hochskalieren. Optional: **KI-Upscaling** (z. B. Real-ESRGAN, lokal) als bewusste Aktion mit Kennzeichnung
+- Funktion **„Druckprobe“**: Ausschnitt der Collage in Originalgröße (100 %) als A4-Seite exportieren, um ihn auf dem Heimdrucker zu prüfen
+
+**Einordnung in der Praxis:** Ein 12-MP-Handyfoto (4032 × 3024 px) über die volle Kalenderhöhe von 316 mm hat noch ca. 320 dpi. In einer Collage mit mehreren Feldern sind solche Fotos fast immer grün. Rot wird es typischerweise nur bei Messenger-Bildern, Vorschaubildern, alten Kameras oder starkem Hineinzoomen.
+
+---
+
+## 3. Fotoauswahl und Import
+
+| Anforderung | Details |
+|---|---|
+| Drag & Drop | aus dem Dateimanager (Thunar, Nautilus, Dolphin …) ins Fenster, einzeln oder ganze Ordner |
+| Weitere Importwege | Dateidialog, Ordner rekursiv, **ZIP-Import** (z. B. Download aus Amazon Photos oder Google Fotos) |
+| Formate | JPEG, PNG, WebP, **HEIC/HEIF** (iPhone), TIFF; optional RAW über Vorschau-JPEG |
+| EXIF | automatische Drehung nach EXIF-Orientation, Aufnahmedatum auslesen |
+| Farbprofile | eingebettete ICC-Profile beachten (iPhone-Fotos sind meist **Display P3**) und korrekt nach sRGB umrechnen |
+| Fotopool | Seitenleiste mit allen importierten Fotos, Markierung „verwendet / unverwendet“ |
+| Verwalten | Reihenfolge ändern, hinzufügen, entfernen, Foto zwischen Feldern tauschen per Drag & Drop |
+| Fokusbild | ein oder mehrere Fotos als „Hauptbild“ markieren, das immer das größte Feld bekommt |
+| Muss-Fotos | Fotos festpinnen, damit die Auto-Auswahl sie nie verwirft |
+| Ausschließen | Fotos als „nie verwenden“ markieren |
+
+### 3.1 Automatische Vorauswahl (z. B. 5–7 aus 100)
+
+Die Vorauswahl ist eine Pipeline aus messbaren Kriterien. Sie sortiert zuverlässig schlechte Fotos und Dubletten aus. Welches von mehreren guten Fotos das „schönste“ ist, kann sie nur grob schätzen. Deshalb liefert sie immer einen Vorschlag mit Ersatzkandidaten.
+
+**Schritt 1 – Analyse pro Foto** (einmalig, Ergebnis wird zwischengespeichert)
+
+- Foto in verkleinerter Fassung laden (ca. 1024 px lange Kante; JPEG lässt sich direkt verkleinert dekodieren, das ist schnell)
+- Messwerte:
+
+  | Kriterium | Verfahren | Bemerkung |
+  |---|---|---|
+  | Schärfe | Varianz des Laplace-Filters (OpenCV), **pro Kachel** berechnet, bester Kachelwert zählt; bei erkannten Gesichtern im Gesichtsbereich | Kacheln, damit Porträts mit unscharfem Hintergrund nicht als „unscharf“ gelten |
+  | Belichtung | Helligkeitshistogramm: Anteil ausgefressener Lichter und abgesoffener Schatten, mittlere Helligkeit, Kontrastumfang | |
+  | Auflösung | Pixelzahl im Verhältnis zur voraussichtlichen Feldgröße | erkennt Messenger- und Vorschaubilder |
+  | Gesichter | Gesichtsdetektor YuNet (in OpenCV enthalten, Modell < 1 MB, läuft auf der CPU) | Anzahl, Größe, Lage im Bild |
+  | Aufnahmezeit | EXIF-Datum | für Serienerkennung und zeitliche Streuung |
+  | Bild-Fingerabdruck | Perceptual Hash (pHash/dHash) | für Dublettenerkennung |
+
+- Schärfe und Belichtung werden **relativ innerhalb des Imports** bewertet (Rang/Perzentil), nicht mit festen Grenzwerten, weil die Rohwerte stark vom Motiv abhängen. Nur klare Ausreißer (deutlich verwackelt, fast schwarz) werden hart aussortiert.
+
+**Schritt 2 – Dubletten und Serien gruppieren**
+
+- Fotos mit geringem Hash-Abstand (z. B. Hamming-Distanz ≤ 10 bei 64-bit-pHash) **oder** Aufnahmezeit innerhalb weniger Sekunden und ähnlichem Hash bilden eine Gruppe
+- Pro Gruppe gewinnt das Foto mit dem höchsten Qualitätswert, die übrigen werden zu Ersatzkandidaten
+
+**Schritt 3 – Qualitätswert**
+
+- Gewichtete Summe der normierten Messwerte, z. B. Schärfe 35 %, Belichtung 20 %, Gesichter 20 %, Auflösung 15 %, Sonstiges 10 % (Gewichte konfigurierbar, Startwerte per Test an echten Fotos festlegen)
+
+**Schritt 4 – Auswahl der N Fotos mit Abwechslung**
+
+- Muss-Fotos sind immer dabei, ausgeschlossene nie
+- Danach schrittweise das jeweils beste Foto wählen, aber mit Abzug für Ähnlichkeit zu bereits gewählten Fotos (zeitliche Nähe, Hash-Ähnlichkeit). Fachbegriff: *Maximal Marginal Relevance*. Ergebnis: verschiedene Tage und Situationen statt fünfmal dieselbe Szene
+- Optional: Mischung aus Hoch- und Querformaten passend zum gewählten Layout, Farbharmonie der Auswahl
+
+**Schritt 5 – Vorschlag anzeigen**
+
+- Ausgewählte Fotos plus je 2–3 Ersatzkandidaten (andere Fotos der Gruppe, nächstbeste Fotos)
+- Begründung sichtbar machen (z. B. „unscharf“, „Dublette von …“, „überbelichtet“), damit der Nutzer der Auswahl vertrauen kann
+- Nutzer bestätigt, tauscht oder pinnt; Neuberechnung ist sofort möglich, da alle Messwerte zwischengespeichert sind
+
+**Leistung:** Die Analyse läuft im Hintergrund auf mehreren CPU-Kernen; das Tool bleibt währenddessen bedienbar. Ergebnisse werden pro Datei (Pfad + Änderungszeit + Größe) in einem lokalen Cache (SQLite) abgelegt. Für 100 JPEGs ist eine Größenordnung von einigen Sekunden bis unter einer Minute zu erwarten (HEIC ist langsamer); genaue Werte am Prototyp messen.
+
+**Spätere Ausbaustufen (optional, offline):**
+
+- Bildinhaltliche Ähnlichkeit über ein Embedding-Modell (z. B. CLIP über ONNX Runtime) – erkennt „gleiche Szene aus anderem Winkel“, was Hashes nicht können
+- Ästhetik-Bewertung über ein vortrainiertes Modell
+- Augen-offen-Erkennung über Gesichts-Landmarken
+
+---
+
+## 4. Layouts
+
+### 4.1 Automatische Anordnung
+
+- 1 bis ca. 30 Fotos pro Collage (Raster-Layouts optimiert für 1–9)
+- Layout passt sich **dynamisch** an Anzahl und Seitenverhältnis der Fotos an (möglichst wenig Beschnitt)
+- Mehrere **Vorschläge** zur Auswahl, Button „Neu würfeln“ (zufallsbasiert, aber reproduzierbar über einen Seed)
+- Nach manuellen Änderungen: Felder lassen sich sperren, der Rest wird neu verteilt
+
+### 4.2 Layout-Presets
+
+| Preset | Beschreibung |
+|---|---|
+| **Raster** | gleichmäßiges Gitter, wählbare Spalten und Zeilen |
+| **Justified / Mosaik** | Zeilen mit gleicher Höhe, Fotos behalten ihr Seitenverhältnis (wie Beispielbild „Kinder-Collage“) |
+| **Hauptbild + Nebenbilder** | ein großes Foto, mehrere kleine darum herum (links, rechts, oben, unten) |
+| **Kreuz und quer / Streuung** | Fotos leicht gedreht und überlappend verteilt, Drehwinkel-Bereich einstellbar |
+| **Polaroid** | weißer Rahmen mit breiterem unteren Rand, Schatten, Drehung, optional Beschriftung in Handschrift-Font, Klebeband- oder Pin-Deko (wie Beispielbild „Urlaubs-Polaroids“) |
+| **Formen** | Collage in einer Maske: **Herz**, Kreis, Stern, Zahl/Buchstabe (z. B. „2027“), Wolke … (wie Beispielbild „Herz“) |
+| **Eigene Form** | eigene SVG- oder PNG-Maske laden |
+| **Filmstreifen / Panorama** | Fotos in einer Reihe, gut für 2:1-Querformate |
+| **Eigene Vorlagen** | eigene Layouts speichern und wiederverwenden |
+
+### 4.3 Freiform-Canvas
+
+- Fotos frei positionieren, skalieren und drehen
+- Magnetische Hilfslinien, Ausrichten und Verteilen, Raster einblendbar
+
+---
+
+## 5. Bildbearbeitung (pro Foto, nicht-destruktiv)
+
+- Bildausschnitt im Feld: **Zoomen und Verschieben** per Maus bzw. Mausrad
+- **Smart Crop:** Gesichtserkennung und Motiverkennung (Saliency), damit Gesichter nicht angeschnitten werden (nutzt dieselbe Gesichtserkennung wie 3.1)
+- Zuschneiden, Drehen (90° und frei), Spiegeln
+- Helligkeit, Kontrast, Sättigung, Wärme, Schärfe
+- Filter: Schwarz-Weiß, Sepia, Vintage; optional **einheitlicher Filter für die ganze Collage**
+- Auto-Korrektur (Tonwert, Weißabgleich)
+- Rote-Augen-Korrektur (optional)
+- Alle Bearbeitungen als Parameter speichern, Original bleibt unverändert
+
+---
+
+## 6. Gestaltung
+
+- Abstände zwischen Fotos (in mm oder px), Außenrand separat
+- Rahmen: Breite, Farbe, Eckenradius
+- Schatten (Richtung, Weichheit, Deckkraft)
+- Hintergrund: Farbe, Verlauf, Muster, eigenes Bild, Unschärfe-Hintergrund aus einem Foto
+- **Farbpaletten** passend zu Monaten oder Jahreszeiten, automatisch aus den Fotos abgeleitete Akzentfarbe
+- **Stilvorlagen**: Abstand, Rahmen und Hintergrund als „Stil“ speichern und auf alle 12 Monate anwenden
+
+---
+
+## 7. Text und Elemente (zurückgestellt)
+
+Entscheidung: vorerst unwichtig, da der Kalender-Editor des Anbieters selbst Text anbietet. Die Architektur (Ebenenmodell) soll Text und Sticker später ohne Umbau erlauben.
+
+- Mehrere Textebenen: Schriftart (Systemschriften plus eigene TTF/OTF), Größe, Farbe, Schatten, Kontur, Ausrichtung, Drehung
+- Text auf Pfad (z. B. um eine Herzform)
+- Platzhalter-Variablen: `{Monat}`, `{Jahr}`, `{Datum}` für Kalenderserien
+- Sticker, Emojis, Formen (Rechteck, Kreis, Linie), Freihand-Zeichnen
+- Eigene Bilder als Sticker (PNG mit Transparenz)
+- Hinweis bei zu kleinem Text für den Druck (z. B. < 8 pt)
+
+---
+
+## 8. Ebenen
+
+- Fotos (und später Text, Sticker, Formen) als unabhängige Ebenen
+- Reihenfolge ändern, sperren, ausblenden, duplizieren, gruppieren
+- Deckkraft und Mischmodus pro Ebene (optional)
+
+---
+
+## 9. Kalender-Workflow (Serienmodus)
+
+- **Kalenderprojekt** mit 13 Seiten (Deckblatt + Januar bis Dezember) in einer Übersicht
+- Fotos automatisch **nach Aufnahmemonat** (EXIF) oder nach Ordnernamen (`01_Januar` …) zuordnen
+- Automatische Vorauswahl (3.1) pro Monat ausführen
+- Gemeinsames Format, gemeinsamer Stil, Layout pro Monat variierbar
+- Gesamtvorschau aller Monate nebeneinander (einheitliche Wirkung prüfen)
+- Prüfung, dass kein Foto doppelt im Kalender vorkommt (optional)
+- **Batch-Export** aller Seiten mit sinnvollen Dateinamen (`00_Deckblatt.jpg`, `01_Januar.jpg` …)
+
+---
+
+## 10. Export
+
+- Formate: **JPEG** (Qualität einstellbar, Standard 95), **PNG**, optional **PDF** und TIFF
+- Pixelgröße exakt nach Zielformat, dpi-Wert in den Metadaten setzen
+- Farbraum **sRGB** (Standard bei Fotodienstleistern), eingebettetes ICC-Profil; Fotos mit anderem Profil (z. B. Display P3) vorher korrekt umrechnen
+- Kein Alphakanal im JPEG, Transparenz wird mit Hintergrundfarbe gefüllt
+- Optional: maximale Dateigröße des Anbieters berücksichtigen (Qualität automatisch anpassen)
+- Exportbericht: Maße, dpi, schlechtestes Foto mit Ampelstatus
+- Zusätzlich: Vorschau in niedriger Auflösung (zum Teilen) und **Kontaktbogen** der verwendeten Fotos
+- Weitere Seitenverhältnisse für Bildschirm oder Social Media (1:1, 4:5, 9:16, 16:9) als Nebenfunktion
+
+---
+
+## 11. Projektverwaltung
+
+- Automatisches Speichern, Entwürfe, Projekt duplizieren
+- Rückgängig/Wiederholen mit langer Historie
+- Projektdatei (z. B. JSON) referenziert die Originalfotos per Pfad, kein Kopieren
+- **Fehlende Dateien neu verknüpfen**, wenn Fotos verschoben wurden
+- Optional: Projekt „einpacken“ (Projekt plus Fotos als ZIP für Backup oder Umzug)
+
+---
+
+## 12. Bedienung
+
+- Drag & Drop überall: Fotopool → Feld, Feld ↔ Feld, Dateimanager → Feld
+- Tastaturkürzel (Löschen, Duplizieren, Zoom, Rückgängig)
+- Zoomstufen inkl. „100 % Druckgröße“ zur Schärfeprüfung
+- **Druckvorschau** mit Beschnitt und Sperrzonen, optional als Mockup (Kalender an der Wand)
+- Helles und dunkles Design
+- Deutsch als Oberflächensprache, Übersetzungen vorbereitet
+
+---
+
+## 13. Technik und Plattform
+
+**Entscheidung: Desktop-App.**
+
+- Läuft unter **Linux** (X11 und Wayland), Debian-basiert getestet
+- Komplett **offline**, keine Telemetrie
+- Technologie:
+  - **Python + PySide6 (Qt 6)** für die Oberfläche
+  - **Pillow** + **pillow-heif** für Laden und Export (inkl. ICC-Umrechnung über `ImageCms`)
+  - **OpenCV** + **NumPy** für Schärfe, Belichtung, Gesichtserkennung (YuNet)
+  - **imagehash** für Dublettenerkennung
+  - SQLite für den Analyse-Cache
+  - Verteilung als **AppImage** oder **Flatpak**
+- Architektur: **Rendering-Kern und Analyse getrennt von der Oberfläche** (eigenes Python-Paket). Das ermöglicht Tests ohne GUI und später die CLI.
+- Performance: flüssig mit 100+ Fotos durch Vorschau-Proxies; Export rechnet mit den Originalen
+- Speicher: Die Zielcollage (ca. 3600 × 3700 px) belegt nur rund 40 MB; Originale werden beim Export nacheinander geladen und sofort wieder freigegeben. Kachel-Rendering ist bei Kalenderformaten nicht nötig.
+
+---
+
+## 14. Priorisierung
+
+| Priorität | Umfang |
+|---|---|
+| **MVP** | Formatangabe mm/px mit Profilen (vorbelegt nur Lidl A3 hoch, eigene Profile anlegbar), Drag & Drop, Auto-Layout Raster/Mosaik/Hauptbild, Zoomen und Verschieben im Feld, Abstände/Rahmen/Hintergrund, Auflösungs-Ampel, Sicherheitszonen, JPEG/PNG-Export in sRGB, Projekt speichern, Rückgängig, **Vorauswahl Stufe 1:** Fotopool nach Qualität sortieren, Dubletten/Serien zusammenfassen, Unscharfes und Fehlbelichtetes markieren |
+| **Version 2** | **Vorauswahl Stufe 2:** automatische Auswahl von N Fotos mit Abwechslung und Ersatzkandidaten; Polaroid, Kreuz und quer, Formen (Herz …), Smart Crop mit Gesichtserkennung, Kalender-Serienmodus mit Batch-Export |
+| **Später** | Text und Sticker, Zeichnen, Ebenen-Mischmodi, eigene Masken, KI-Upscaling, CLIP-Ähnlichkeit/Ästhetik-Bewertung, PDF/TIFF, Mockup-Vorschau, CLI |
+
+---
+
+## 15. Entscheidungen und offene Fragen
+
+### Entschieden (05.12.2026)
+
+| Frage | Entscheidung |
+|---|---|
+| Desktop-App oder Web-App? | **Desktop-App** (Python + PySide6) |
+| Weitere Anbieterprofile? | Vorerst keine; nur Lidl A3 hoch vorbelegt, eigene Profile anlegbar |
+| Mindestauflösung („rot“)? | Standard **< 120 dpi** rot, 120–199 gelb, ≥ 200 grün; konfigurierbar (Herleitung in 2.3) |
+| Vorauswahl im MVP? | Vorschlag: **Stufe 1** (Sortieren, Dubletten, Unschärfe) im MVP, **Stufe 2** (automatische Auswahl von N) in Version 2 |
+| Text und Sticker? | Vorerst unwichtig, nach „Später“ verschoben |
+
+### Noch offen
+
+- Ampel-Schwellen nach dem ersten Probedruck bestätigen oder anpassen
+- Gewichtung der Vorauswahl an einem echten Monatsordner (100+ Fotos) kalibrieren
+- AppImage oder Flatpak als primäres Paketformat?
