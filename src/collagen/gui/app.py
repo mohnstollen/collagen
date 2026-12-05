@@ -1,0 +1,37 @@
+"""Start the GUI."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+from PySide6.QtWidgets import QApplication
+
+from ..core.project import FILE_SUFFIX
+from .mainwindow import MainWindow
+
+
+def run(argv: list[str]) -> int:
+    app = QApplication.instance() or QApplication([sys.argv[0]])
+    app.setApplicationName("Collagen")
+    app.setOrganizationName("collagen")
+    app.setDesktopFileName("collagen")
+    win = MainWindow()
+    win.show()
+    open_args(win, [Path(a) for a in argv if not a.startswith("-")])
+    return app.exec()
+
+
+def open_args(win: MainWindow, paths: list[Path]) -> None:
+    """``collagen ORDNER`` opens a folder, ``collagen projekt.collagen`` a project,
+    ``collagen foto1.jpg foto2.jpg`` (e.g. from gThumb "Öffnen mit") adds photos."""
+    paths = [p.expanduser().resolve() for p in paths if p.exists()]
+    if not paths:
+        return
+    if len(paths) == 1 and paths[0].suffix == FILE_SUFFIX:
+        win.open_project(paths[0])
+    elif len(paths) == 1 and paths[0].is_dir():
+        win.open_folder(paths[0])
+    else:
+        win._import(paths)
+        win.undo.clear()

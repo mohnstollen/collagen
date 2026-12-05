@@ -191,3 +191,52 @@ def test_export_png_and_background_kinds(photo_dir, tmp_path):
             assert im.size == profile.size_px
             corner = im.convert("RGB").getpixel((1, 1))
             assert corner != (255, 255, 255)
+
+
+def test_project_roundtrip_and_relink(photo_dir, tmp_path):
+    from collagen.core.project import Project, read_infos
+
+    files = scan_folder(photo_dir)
+    infos, failed = read_infos(files)
+    assert not failed
+    prj = Project(watch_folder=photo_dir)
+    prj.add_photos(files, infos)
+    prj.focus.add(files[0])
+    req, paths = prj.layout_request(infos)
+    prj.apply_layout(suggest(req)[0], paths)
+    prj.crops[files[1]] = Crop(1.5, 0.3, 0.6)
+    prj.place_photo(0, prj.cells[1].path)  # swap
+    path = tmp_path / "januar.collagen"
+    prj.save(path)
+    raw = path.read_text()
+    assert str(tmp_path) not in raw  # relative paths only
+
+    loaded = Project.load(path)
+    assert loaded.photos == prj.photos
+    assert [c.path for c in loaded.cells] == [c.path for c in prj.cells]
+    assert loaded.crops[files[1]].zoom == 1.5
+    assert loaded.focus == {files[0]}
+
+    moved = tmp_path / "verschoben"
+    photo_dir.rename(moved)
+    loaded = Project.load(path)
+    assert len(loaded.missing_files()) == 5
+    found = loaded.relink(tmp_path)
+    assert len(found) == 5 and not loaded.missing_files()
+    assert all(c.path.parent == moved for c in loaded.cells)
+
+
+def test_place_unused_photo_marks_old_as_unused(photo_dir):
+    from collagen.core.project import Project, read_infos
+
+    files = scan_folder(photo_dir)
+    infos, _ = read_infos(files)
+    prj = Project()
+    prj.add_photos(files, infos)
+    prj.excluded.add(files[4])
+    req, paths = prj.layout_request(infos)
+    prj.apply_layout(suggest(req)[0], paths)
+    old = prj.cells[0].path
+    prj.place_photo(0, files[4])
+    assert prj.cells[0].path == files[4]
+    assert old in prj.excluded and files[4] not in prj.excluded

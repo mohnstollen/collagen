@@ -1,0 +1,197 @@
+"""GUI tests (offscreen). They drive the main window like a user would."""
+
+from __future__ import annotations
+
+import os
+import time
+from pathlib import Path
+
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+pytest.importorskip("PySide6.QtWidgets")
+
+from PIL import Image  # noqa: E402
+from PySide6.QtCore import QPoint, QPointF, Qt  # noqa: E402
+from PySide6.QtTest import QTest  # noqa: E402
+from PySide6.QtWidgets import QApplication  # noqa: E402
+
+
+@pytest.fixture(scope="session")
+def app():
+    return QApplication.instance() or QApplication(["test"])
+
+
+@pytest.fixture
+def win(app, tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    from PySide6.QtCore import QSettings
+
+    QSettings.setDefaultFormat(QSettings.Format.IniFormat)
+    QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope, str(tmp_path / "qs"))
+    from collagen.gui.mainwindow import MainWindow
+
+    w = MainWindow()
+    w.resize(1400, 900)
+    w.show()
+    yield w
+    w.undo.setClean()
+    w.close()
+
+
+def wait(app, cond, timeout=20.0):
+    t = time.time()
+    while time.time() - t < timeout:
+        app.processEvents()
+        if cond():
+            return True
+        time.sleep(0.01)
+    raise AssertionError("timeout")
+
+
+def layout_ready(w):
+    return lambda: bool(w.project.cells) and w.layout_busy.text() == "" and w._pending_cmd is None
+
+
+def test_open_folder_and_interact(app, win, photo_dir, tmp_path):
+    w = win
+    w.open_folder(photo_dir)
+    wait(app, layout_ready(w))
+    assert len(w.project.cells) == 5
+    assert w.undo.count() == 0
+    wait(app, lambda: w.proxies.pending() == 0)
+
+    # pan the crop of a cell with the mouse
+    view = w.canvas
+    item = view._cells[0]
+    before = w.project.crops.get(item.cell.path)
+    center = view.mapFromScene(item.rect().center())
+    QTest.mousePress(view.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, center)
+    for dx in range(0, 60, 10):
+        QTest.mouseMove(view.viewport(), center + QPoint(dx, 0))
+    QTest.mouseRelease(view.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, center + QPoint(60, 0))
+    # a photo whose aspect equals its cell cannot move; zoom first then
+    from collagen.core.render import Crop
+
+    w._on_crop(0, Crop(2.0, 0.4, 0.5), True, before, False)
+    assert w.undo.count() >= 1
+    crop_path = item.cell.path
+
+    # swap two cells, then undo / redo
+    a, b = w.project.cells[0].path, w.project.cells[1].path
+    w._on_swap(0, 1)
+    assert w.project.cells[0].path == b
+    w.undo.undo()
+    assert w.project.cells[0].path == a
+    w.undo.redo()
+    assert w.project.cells[0].path == b
+    assert crop_path in w.project.crops
+
+    # take a photo out of the collage -> relayout with 4 photos; undo restores 5
+    n_undo = w.undo.count()
+    w._toggle_used([w.project.photos[0]])
+    wait(app, layout_ready(w))
+    assert len(w.project.cells) == 4
+    assert w.undo.count() == n_undo + 1
+    w.undo.undo()
+    assert len(w.project.cells) == 5
+
+    # re-roll changes the seed and keeps 5 cells
+    w.reroll()
+    wait(app, layout_ready(w))
+    assert w.project.seed == 1 and len(w.project.cells) == 5
+
+    # choose another suggestion
+    if len(w.suggestions) > 1:
+        w._on_suggestion(w.sugg_list.item(1))
+        assert w.project.variant == 1
+
+    # style change with merge
+    w.gap.setValue(5.0)
+    wait(app, layout_ready(w))
+    w.gap.setValue(6.0)
+    wait(app, layout_ready(w))
+    assert w.project.style.gap_mm == 6.0
+
+    # save (after a manual swap), reopen: the manual arrangement must survive
+    w._on_swap(0, 2)
+    w.project_path = tmp_path / "januar.collagen"
+    assert w.save_project()
+    cells = [(c.path, c.rect.to_list()) for c in w.project.cells]
+    w.open_project(tmp_path / "januar.collagen")
+    wait(app, lambda: w.layout_busy.text() == "" and bool(w.suggestions))
+    for _ in range(20):
+        app.processEvents()
+    assert [(c.path, c.rect.to_list()) for c in w.project.cells] == cells
+
+
+def test_export_from_gui(app, win, photo_dir, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QFileDialog, QMessageBox
+
+    w = win
+    w.open_folder(photo_dir)
+    wait(app, layout_ready(w))
+    out = tmp_path / "export.jpg"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **k: (str(out), ""))
+    shown = []
+    monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: shown.append(a[2]))
+    w.export_dialog()
+    wait(app, lambda: bool(shown), timeout=60)
+    with Image.open(out) as im:
+        assert im.size == (3608, 3735)
+    assert "3608 × 3735" in shown[0]
+
+
+def test_folder_watch_banner(app, win, photo_dir):
+    from conftest import make_photo
+
+    w = win
+    w.open_folder(photo_dir)
+    wait(app, layout_ready(w))
+    make_photo(photo_dir / "f_neu.jpg", (2000, 1500))
+    (photo_dir / "e_hoch.png").unlink()
+    w._check_folder()
+    assert w.banner.isVisibleTo(w)
+    assert "1 neues Foto" in w.banner_label.text() and "1 entfernt" in w.banner_label.text()
+    w._apply_folder_change()
+    wait(app, layout_ready(w))
+    names = sorted(c.path.name for c in w.project.cells)
+    assert "f_neu.jpg" in names and "e_hoch.png" not in names
+
+
+def test_drop_photo_from_pool_replaces(app, win, photo_dir):
+    w = win
+    w.open_folder(photo_dir)
+    wait(app, layout_ready(w))
+    unused = w.project.photos[-1]
+    w._toggle_used([unused])
+    wait(app, layout_ready(w))
+    old = w.project.cells[0].path
+    w._on_photo_dropped(0, unused)
+    assert w.project.cells[0].path == unused
+    assert old in w.project.excluded
+
+
+def test_profile_change_relayouts(app, win, photo_dir):
+    from collagen.core.profiles import Profile
+
+    w = win
+    w.open_folder(photo_dir)
+    wait(app, layout_ready(w))
+    w.store.save(Profile("Quer 2:1", 400, 200))
+    w._fill_profiles()
+    w.profile_combo.setCurrentText("Quer 2:1")
+    w._on_profile_chosen(w.profile_combo.currentIndex())
+    wait(app, layout_ready(w))
+    assert w.project.profile.name == "Quer 2:1"
+    assert max(c.rect.x + c.rect.w for c in w.project.cells) == pytest.approx(400, abs=0.01)
+
+
+def test_open_args(app, win, photo_dir):
+    from collagen.gui.app import open_args
+
+    files = sorted(photo_dir.glob("*.jpg"))[:2]
+    open_args(win, files)
+    wait(app, layout_ready(win))
+    assert len(win.project.cells) == 2

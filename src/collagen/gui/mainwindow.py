@@ -1,0 +1,1197 @@
+"""Main window: photo pool, canvas, settings panel, undo, files, export."""
+
+from __future__ import annotations
+
+from copy import deepcopy
+from pathlib import Path
+
+from PySide6.QtCore import QFileSystemWatcher, QSettings, QSize, Qt, QTimer
+from PySide6.QtGui import QAction, QColor, QIcon, QKeySequence, QPainter, QPixmap, QUndoCommand, QUndoStack
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QColorDialog,
+    QComboBox,
+    QDockWidget,
+    QDoubleSpinBox,
+    QFileDialog,
+    QFormLayout,
+    QFrame,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QListWidget,
+    QListWidgetItem,
+    QMainWindow,
+    QMenu,
+    QMessageBox,
+    QProgressDialog,
+    QPushButton,
+    QScrollArea,
+    QSpinBox,
+    QVBoxLayout,
+    QWidget,
+)
+
+from .. import __version__
+from ..core.layout import KIND_LABELS, Layout, suggest
+from ..core.photos import expand_paths, scan_folder
+from ..core.profiles import ProfileStore
+from ..core.project import FILE_SUFFIX, Project, read_infos
+from ..core.render import Crop, export
+from .canvas import STATUS_COLORS, STATUS_LABELS, CanvasView
+from .pool import PhotoPool
+from .profiledialog import ProfileDialog
+from .proxies import ProxyCache
+from .workers import run_async
+
+APP_TITLE = "Collagen"
+
+
+class SnapshotCommand(QUndoCommand):
+    """Undo step that stores the complete project state before and after a change."""
+
+    def __init__(self, window: "MainWindow", text: str, before: dict, after: dict, merge_id: int = -1):
+        super().__init__(text)
+        self.window, self.before, self.after, self._merge_id = window, before, after, merge_id
+        self._first = True
+
+    def id(self) -> int:
+        return self._merge_id
+
+    def mergeWith(self, other: QUndoCommand) -> bool:
+        if not isinstance(other, SnapshotCommand) or other.id() != self.id() or self.id() < 0:
+            return False
+        self.after = other.after
+        return True
+
+    def redo(self) -> None:
+        if self._first:  # the change has already been applied
+            self._first = False
+            return
+        self.window.restore_state(self.after)
+
+    def undo(self) -> None:
+        self.window.restore_state(self.before)
+
+
+def color_button(color: str) -> QPushButton:
+    b = QPushButton()
+    b.setFixedWidth(60)
+    set_button_color(b, color)
+    return b
+
+
+def set_button_color(b: QPushButton, color: str) -> None:
+    b.setStyleSheet(f"background-color: {color}; border: 1px solid #777; min-height: 20px;")
+    b.setProperty("color", color)
+
+
+def mm_spin(maximum: float = 100.0, step: float = 0.5) -> QDoubleSpinBox:
+    s = QDoubleSpinBox()
+    s.setRange(0.0, maximum)
+    s.setDecimals(1)
+    s.setSingleStep(step)
+    s.setSuffix(" mm")
+    s.setKeyboardTracking(False)
+    return s
+
+
+MERGE_CROP, MERGE_GAP, MERGE_MARGIN, MERGE_BORDER, MERGE_RADIUS, MERGE_ANGLE, MERGE_TH, MERGE_QUALITY, MERGE_BLUR = range(1, 10)
+
+
+class MainWindow(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.settings = QSettings("collagen", "collagen")
+        self.store = ProfileStore()
+        self.proxies = ProxyCache(self)
+        self.project = Project()
+        last_profile = self.settings.value("profile", "")
+        p = self.store.get(last_profile) if last_profile else None
+        if p:
+            self.project.profile = p
+        self.infos: dict = {}
+        self.project_path: Path | None = None
+        self.suggestions: list[Layout] = []
+        self.suggestion_paths: list[Path] = []
+        self._layout_gen = 0
+        self._pending_cmd: SnapshotCommand | None = None
+        self._ignored_files: set[Path] = set()
+        self._watcher = QFileSystemWatcher(self)
+        self._watcher.directoryChanged.connect(lambda _p: self._watch_timer.start())
+        self._watch_timer = QTimer(self, singleShot=True, interval=800)
+        self._watch_timer.timeout.connect(self._check_folder)
+        self._pending_folder_change: tuple[list[Path], list[Path]] | None = None
+        self._thumb_timer = QTimer(self, singleShot=True, interval=300)
+        self._thumb_timer.timeout.connect(self._refresh_suggestion_thumbs)
+
+        self.undo = QUndoStack(self)
+        self.undo.cleanChanged.connect(lambda _c: self._update_title())
+
+        self.canvas = CanvasView(self.proxies)
+        self.pool = PhotoPool(self.proxies)
+        self._build_ui()
+        self._build_menus()
+        self._connect()
+        self._sync_controls()
+        self._refresh_all()
+        geo = self.settings.value("geometry")
+        if geo:
+            self.restoreGeometry(geo)
+        else:
+            self.resize(1400, 900)
+        self._update_title()
+
+    # ================================================================ UI
+    def _build_ui(self) -> None:
+        # centre: banner + canvas
+        self.banner = QFrame()
+        self.banner.setStyleSheet("QFrame { background: #fff4c2; border-bottom: 1px solid #d9c46a; }")
+        bl = QHBoxLayout(self.banner)
+        bl.setContentsMargins(10, 4, 10, 4)
+        self.banner_label = QLabel()
+        self.banner_apply = QPushButton("Collage aktualisieren")
+        self.banner_ignore = QPushButton("Ignorieren")
+        bl.addWidget(self.banner_label, 1)
+        bl.addWidget(self.banner_apply)
+        bl.addWidget(self.banner_ignore)
+        self.banner.hide()
+
+        self.empty_hint = QLabel(
+            "<h2>Fotos hierher ziehen</h2>"
+            "<p>Ordner oder Fotos aus dem Dateimanager ins Fenster ziehen,<br>"
+            "oder <b>Datei → Ordner öffnen …</b> (Strg+O).</p>"
+        )
+        self.empty_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.empty_hint.setStyleSheet("color: #f2f2f2;")
+
+        centre = QWidget()
+        cl = QVBoxLayout(centre)
+        cl.setContentsMargins(0, 0, 0, 0)
+        cl.setSpacing(0)
+        cl.addWidget(self.banner)
+        cl.addWidget(self.canvas, 1)
+        self.setCentralWidget(centre)
+        self.empty_hint.setParent(self.canvas)
+
+        # left: pool
+        pool_box = QWidget()
+        pl = QVBoxLayout(pool_box)
+        pl.setContentsMargins(4, 4, 4, 4)
+        self.pool_label = QLabel()
+        self.order_combo = QComboBox()
+        self.order_combo.addItem("Aufnahmedatum", "date")
+        self.order_combo.addItem("Dateiname", "name")
+        self.order_combo.addItem("Kopierreihenfolge", "mtime")
+        orow = QHBoxLayout()
+        orow.addWidget(QLabel("Reihenfolge:"))
+        orow.addWidget(self.order_combo, 1)
+        pl.addWidget(self.pool_label)
+        pl.addLayout(orow)
+        pl.addWidget(self.pool, 1)
+        hint = QLabel("Doppelklick: verwenden / nicht verwenden · Ziehen auf ein Feld: ersetzen")
+        hint.setWordWrap(True)
+        hint.setStyleSheet("color: #666; font-size: 9pt;")
+        pl.addWidget(hint)
+        dock_l = QDockWidget("Fotopool", self)
+        dock_l.setObjectName("pool")
+        dock_l.setWidget(pool_box)
+        dock_l.setFeatures(QDockWidget.DockWidgetFeature.DockWidgetMovable)
+        self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, dock_l)
+        dock_l.setMinimumWidth(290)
+
+        # right: settings
+        panel = QWidget()
+        rl = QVBoxLayout(panel)
+
+        g_fmt = QGroupBox("Format")
+        f = QFormLayout(g_fmt)
+        self.profile_combo = QComboBox()
+        self.profile_btn = QPushButton("Profile verwalten …")
+        self.profile_info = QLabel()
+        self.profile_info.setStyleSheet("color: #555;")
+        self.chk_guides = QCheckBox("Hilfslinien")
+        self.chk_zones = QCheckBox("Sperrzonen")
+        self.chk_ampel = QCheckBox("Ampel")
+        for c in (self.chk_guides, self.chk_zones, self.chk_ampel):
+            c.setChecked(True)
+        guides = QHBoxLayout()
+        guides.addWidget(self.chk_guides)
+        guides.addWidget(self.chk_zones)
+        guides.addWidget(self.chk_ampel)
+        f.addRow(self.profile_combo)
+        f.addRow(self.profile_info)
+        f.addRow(self.profile_btn)
+        f.addRow(guides)
+        rl.addWidget(g_fmt)
+
+        g_lay = QGroupBox("Layout")
+        lf = QFormLayout(g_lay)
+        self.kind_combo = QComboBox()
+        for key in ("auto", "grid", "mosaic", "hero"):
+            self.kind_combo.addItem(KIND_LABELS[key], key)
+        self.columns_spin = QSpinBox()
+        self.columns_spin.setRange(0, 12)
+        self.columns_spin.setSpecialValueText("automatisch")
+        self.keep_order = QCheckBox("Reihenfolge beibehalten")
+        self.shuffle_btn = QPushButton("Neu würfeln")
+        self.shuffle_btn.setToolTip("Andere Layout-Vorschläge (R)")
+        self.sugg_list = QListWidget()
+        self.sugg_list.setViewMode(QListWidget.ViewMode.IconMode)
+        self.sugg_list.setIconSize(QSize(96, 96))
+        self.sugg_list.setGridSize(QSize(106, 112))
+        self.sugg_list.setMovement(QListWidget.Movement.Static)
+        self.sugg_list.setResizeMode(QListWidget.ResizeMode.Adjust)
+        self.sugg_list.setFixedHeight(240)
+        self.layout_busy = QLabel("")
+        self.layout_busy.setStyleSheet("color: #666;")
+        lf.addRow("Art", self.kind_combo)
+        self.columns_label = QLabel("Spalten")
+        lf.addRow(self.columns_label, self.columns_spin)
+        lf.addRow(self.keep_order)
+        lf.addRow(self.shuffle_btn)
+        lf.addRow(QLabel("Vorschläge:"))
+        lf.addRow(self.sugg_list)
+        lf.addRow(self.layout_busy)
+        rl.addWidget(g_lay)
+
+        g_sty = QGroupBox("Gestaltung")
+        sf = QFormLayout(g_sty)
+        self.gap = mm_spin(50)
+        self.margin = mm_spin(80)
+        self.border = mm_spin(30, 0.5)
+        self.border_color = color_button("#ffffff")
+        self.radius = mm_spin(50)
+        brow = QHBoxLayout()
+        brow.addWidget(self.border)
+        brow.addWidget(self.border_color)
+        self.bg_kind = QComboBox()
+        for label, key in (("Farbe", "color"), ("Verlauf", "gradient"), ("Eigenes Bild", "image"), ("Unschärfe aus Foto", "blur")):
+            self.bg_kind.addItem(label, key)
+        self.bg_color = color_button("#ffffff")
+        self.bg_color2 = color_button("#dddddd")
+        self.bg_angle = QSpinBox()
+        self.bg_angle.setRange(0, 359)
+        self.bg_angle.setSuffix("°")
+        self.bg_angle.setKeyboardTracking(False)
+        self.bg_image_btn = QPushButton("Bild wählen …")
+        self.bg_blur_btn = QPushButton("Foto des gewählten Felds verwenden")
+        crow = QHBoxLayout()
+        crow.addWidget(self.bg_color)
+        crow.addWidget(self.bg_color2)
+        crow.addWidget(self.bg_angle)
+        sf.addRow("Abstand", self.gap)
+        sf.addRow("Außenrand", self.margin)
+        sf.addRow("Rahmen", brow)
+        sf.addRow("Eckenradius", self.radius)
+        sf.addRow("Hintergrund", self.bg_kind)
+        self.bg_colors_label = QLabel("Farben")
+        sf.addRow(self.bg_colors_label, crow)
+        sf.addRow(self.bg_image_btn)
+        sf.addRow(self.bg_blur_btn)
+        rl.addWidget(g_sty)
+
+        g_amp = QGroupBox("Auflösung")
+        af = QFormLayout(g_amp)
+        self.ampel_label = QLabel("–")
+        self.ampel_label.setWordWrap(True)
+        self.th_green = QSpinBox()
+        self.th_yellow = QSpinBox()
+        for s in (self.th_green, self.th_yellow):
+            s.setRange(30, 1200)
+            s.setSuffix(" dpi")
+            s.setKeyboardTracking(False)
+        af.addRow(self.ampel_label)
+        af.addRow("Grün ab", self.th_green)
+        af.addRow("Gelb ab", self.th_yellow)
+        rl.addWidget(g_amp)
+
+        g_exp = QGroupBox("Export")
+        ef = QFormLayout(g_exp)
+        self.quality = QSpinBox()
+        self.quality.setRange(50, 100)
+        self.quality.setKeyboardTracking(False)
+        self.export_btn = QPushButton("Exportieren …")
+        self.export_btn.setStyleSheet("font-weight: bold; padding: 6px;")
+        ef.addRow("JPEG-Qualität", self.quality)
+        ef.addRow(self.export_btn)
+        rl.addWidget(g_exp)
+        rl.addStretch()
+
+        scroll = QScrollArea()
+        scroll.setWidget(panel)
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        dock_r = QDockWidget("Einstellungen", self)
+        dock_r.setObjectName("settings")
+        dock_r.setWidget(scroll)
+        dock_r.setFeatures(QDockWidget.DockWidgetFeature.DockWidgetMovable)
+        dock_r.setMinimumWidth(330)
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, dock_r)
+
+        self.status_ampel = QLabel()
+        self.statusBar().addPermanentWidget(self.status_ampel)
+
+    def _build_menus(self) -> None:
+        def act(menu, text, slot, shortcut=None):
+            a = QAction(text, self)
+            if shortcut:
+                a.setShortcut(QKeySequence(shortcut))
+            a.triggered.connect(slot)
+            menu.addAction(a)
+            return a
+
+        m = self.menuBar().addMenu("&Datei")
+        act(m, "Neues Projekt", self.new_project, QKeySequence.StandardKey.New)
+        act(m, "Ordner öffnen …", self.open_folder_dialog, "Ctrl+O")
+        act(m, "Fotos hinzufügen …", self.add_photos_dialog, "Ctrl+I")
+        m.addSeparator()
+        act(m, "Projekt öffnen …", self.open_project_dialog, "Ctrl+Shift+O")
+        act(m, "Projekt speichern", self.save_project, QKeySequence.StandardKey.Save)
+        act(m, "Projekt speichern unter …", self.save_project_as, "Ctrl+Shift+S")
+        act(m, "Fehlende Dateien neu verknüpfen …", self.relink_dialog)
+        m.addSeparator()
+        act(m, "Exportieren …", self.export_dialog, "Ctrl+E")
+        m.addSeparator()
+        act(m, "Beenden", self.close, QKeySequence.StandardKey.Quit)
+
+        m = self.menuBar().addMenu("&Bearbeiten")
+        a = self.undo.createUndoAction(self, "Rückgängig")
+        a.setShortcut(QKeySequence.StandardKey.Undo)
+        m.addAction(a)
+        a = self.undo.createRedoAction(self, "Wiederholen")
+        a.setShortcuts([QKeySequence.StandardKey.Redo, QKeySequence("Ctrl+Y")])
+        m.addAction(a)
+        m.addSeparator()
+        act(m, "Neu würfeln", self.reroll, "R")
+        act(m, "Ausschnitt zurücksetzen", self.reset_crop, "0")
+        act(m, "Foto aus der Collage nehmen", self.remove_selected_cell, QKeySequence.StandardKey.Delete)
+        act(m, "Als Hauptbild markieren (an/aus)", self.toggle_focus_selected, "H")
+
+        m = self.menuBar().addMenu("&Ansicht")
+        for chk, text in ((self.chk_guides, "Hilfslinien"), (self.chk_zones, "Sperrzonen"), (self.chk_ampel, "Ampel")):
+            a = QAction(text, self, checkable=True)
+            a.setChecked(True)
+            a.toggled.connect(chk.setChecked)
+            chk.toggled.connect(a.setChecked)
+            m.addAction(a)
+
+        m = self.menuBar().addMenu("&Hilfe")
+        act(m, "Über Collagen", self.about)
+
+    def _connect(self) -> None:
+        c = self.canvas
+        c.cropChanged.connect(self._on_crop)
+        c.swapRequested.connect(self._on_swap)
+        c.photoDropped.connect(self._on_photo_dropped)
+        c.filesDropped.connect(self._on_files_dropped)
+        c.cellMenuRequested.connect(self._cell_menu)
+        c.cellSelected.connect(lambda _i: self._update_ampel())
+        self.pool.toggleUsed.connect(self._toggle_used)
+        self.pool.toggleFocus.connect(self._toggle_focus)
+        self.pool.removeRequested.connect(self._remove_photos)
+        self.pool.filesDropped.connect(lambda paths: self._on_files_dropped(paths, -1))
+        self.proxies.ready.connect(lambda _p: self._thumb_timer.start())
+        self.proxies.failed.connect(lambda p, e: self.statusBar().showMessage(f"Kann {Path(p).name} nicht laden: {e}", 8000))
+
+        self.chk_guides.toggled.connect(lambda v: self._set_view("show_guides", v))
+        self.chk_zones.toggled.connect(lambda v: self._set_view("show_zones", v))
+        self.chk_ampel.toggled.connect(lambda v: self._set_view("show_ampel", v))
+        self.profile_combo.activated.connect(self._on_profile_chosen)
+        self.profile_btn.clicked.connect(self.manage_profiles)
+        self.kind_combo.activated.connect(self._on_kind)
+        self.columns_spin.valueChanged.connect(self._on_columns)
+        self.keep_order.toggled.connect(self._on_keep_order)
+        self.order_combo.activated.connect(self._on_order)
+        self.shuffle_btn.clicked.connect(self.reroll)
+        self.sugg_list.itemClicked.connect(self._on_suggestion)
+
+        self.gap.valueChanged.connect(lambda v: self._style_change("Abstand", "gap_mm", v, MERGE_GAP, relayout=True))
+        self.margin.valueChanged.connect(lambda v: self._style_change("Außenrand", "margin_mm", v, MERGE_MARGIN, relayout=True))
+        self.border.valueChanged.connect(lambda v: self._style_change("Rahmen", "border_mm", v, MERGE_BORDER))
+        self.radius.valueChanged.connect(lambda v: self._style_change("Eckenradius", "radius_mm", v, MERGE_RADIUS))
+        self.border_color.clicked.connect(lambda: self._pick_color(self.border_color, "Rahmenfarbe", "border_color"))
+        self.bg_kind.activated.connect(self._on_bg_kind)
+        self.bg_color.clicked.connect(lambda: self._pick_color(self.bg_color, "Hintergrundfarbe", "bg.color"))
+        self.bg_color2.clicked.connect(lambda: self._pick_color(self.bg_color2, "Zweite Verlaufsfarbe", "bg.color2"))
+        self.bg_angle.valueChanged.connect(lambda v: self._bg_change("Verlaufsrichtung", "angle", float(v), MERGE_ANGLE))
+        self.bg_image_btn.clicked.connect(self._choose_bg_image)
+        self.bg_blur_btn.clicked.connect(self._bg_from_selected)
+        self.th_green.valueChanged.connect(lambda v: self._threshold_change("green", v))
+        self.th_yellow.valueChanged.connect(lambda v: self._threshold_change("yellow", v))
+        self.quality.valueChanged.connect(lambda v: self.change("JPEG-Qualität", lambda: setattr(self.project, "quality", v), MERGE_QUALITY))
+        self.export_btn.clicked.connect(self.export_dialog)
+        self.banner_apply.clicked.connect(self._apply_folder_change)
+        self.banner_ignore.clicked.connect(self._ignore_folder_change)
+
+    # ================================================================ state / undo
+    def state(self) -> dict:
+        return self.project.to_dict()
+
+    def restore_state(self, state: dict) -> None:
+        self.project = Project.from_dict(deepcopy(state))
+        missing = [p for p in self.project.photos if p not in self.infos]
+        if missing:
+            infos, _ = read_infos(missing)
+            self.infos.update(infos)
+        self._watch(self.project.watch_folder)
+        self._sync_controls()
+        self._refresh_all()
+        self._pending_cmd = None
+        self.compute_layout(apply=False)
+
+    def change(self, text: str, fn, merge_id: int = -1, relayout: bool = False, refresh: bool = True) -> None:
+        before = self.state()
+        fn()
+        cmd = SnapshotCommand(self, text, before, self.state(), merge_id)
+        self.undo.push(cmd)
+        if relayout:
+            self._pending_cmd = cmd
+            self.compute_layout()
+        if refresh:
+            self._refresh_all(rebuild=False)
+
+    def _set_view(self, attr: str, value: bool) -> None:
+        setattr(self.canvas, attr, value)
+        self.canvas.refresh()
+
+    # ================================================================ layout
+    def compute_layout(self, keep_variant: bool = True, apply: bool = True) -> None:
+        """Compute layout suggestions in the background.
+
+        With ``apply`` the chosen variant replaces the cells; without, only the
+        suggestion list is refreshed (after opening a project or undoing).
+        """
+        req, paths = self.project.layout_request(self.infos)
+        self._layout_gen += 1
+        gen = self._layout_gen
+        if not paths:
+            self.project.cells = []
+            self.suggestions, self.suggestion_paths = [], []
+            self._finish_layout()
+            return
+        self.layout_busy.setText("Berechne Vorschläge …")
+        kind, seed = self.project.layout_kind, self.project.seed
+        if kind == "grid":
+            req.columns = self.columns_spin.value() or None
+        run_async(
+            suggest,
+            req,
+            kind,
+            seed,
+            8,
+            on_done=lambda res: self._on_layouts(gen, res, paths, keep_variant, apply),
+            on_error=lambda msg: self.layout_busy.setText(f"Fehler: {msg}"),
+        )
+
+    def _on_layouts(self, gen: int, layouts: list[Layout], paths: list[Path], keep_variant: bool, apply: bool) -> None:
+        if gen != self._layout_gen:
+            return
+        self.suggestions, self.suggestion_paths = layouts, paths
+        if not apply:
+            self.layout_busy.setText("")
+            self._refresh_suggestion_thumbs()
+            return
+        if layouts:
+            v = min(self.project.variant if keep_variant else 0, len(layouts) - 1)
+            self.project.variant = v
+            self.project.apply_layout(layouts[v], paths)
+        self._finish_layout()
+
+    def _finish_layout(self) -> None:
+        self.layout_busy.setText("")
+        cmd = self._pending_cmd
+        if cmd is not None and self.undo.count() and self.undo.command(self.undo.index() - 1) is cmd:
+            cmd.after = self.state()
+        self._pending_cmd = None
+        self._refresh_all()
+
+    def reroll(self) -> None:
+        if not self.project.active_photos():
+            return
+        self.change("Neu würfeln", lambda: self._set_seed(self.project.seed + 1), relayout=True)
+
+    def _set_seed(self, seed: int) -> None:
+        self.project.seed = seed
+        self.project.variant = 0
+
+    def _on_suggestion(self, item: QListWidgetItem) -> None:
+        i = self.sugg_list.row(item)
+        if 0 <= i < len(self.suggestions):
+            def fn():
+                self.project.variant = i
+                self.project.apply_layout(self.suggestions[i], self.suggestion_paths)
+
+            self.change("Layout-Vorschlag", fn)
+            self.canvas.rebuild()
+
+    def _on_kind(self, _index: int) -> None:
+        kind = self.kind_combo.currentData()
+        self._update_kind_widgets()
+        self.change("Layout-Art", lambda: (setattr(self.project, "layout_kind", kind), self._set_seed(0)), relayout=True)
+
+    def _on_columns(self, _v: int) -> None:
+        if self.project.layout_kind == "grid":
+            self.change("Spalten", lambda: setattr(self.project, "variant", 0), relayout=True)
+
+    def _on_keep_order(self, v: bool) -> None:
+        if v != self.project.keep_order:
+            self.change("Reihenfolge beibehalten", lambda: setattr(self.project, "keep_order", v), relayout=True)
+
+    def _on_order(self, _i: int) -> None:
+        order = self.order_combo.currentData()
+        if order == self.project.order:
+            return
+
+        def fn():
+            self.project.order = order
+            self.project.resort(self.infos)
+
+        self.change("Reihenfolge", fn, relayout=self.project.keep_order)
+        self.pool.set_photos(self.project.photos, set(self.project.active_photos()), self.project.focus)
+
+    # ================================================================ style
+    def _style_change(self, text: str, attr: str, value, merge: int, relayout: bool = False) -> None:
+        if getattr(self.project.style, attr) == value:
+            return
+        self.change(text, lambda: setattr(self.project.style, attr, value), merge, relayout=relayout)
+
+    def _bg_change(self, text: str, attr: str, value, merge: int = -1) -> None:
+        if getattr(self.project.style.background, attr) == value:
+            return
+        self.change(text, lambda: setattr(self.project.style.background, attr, value), merge)
+
+    def _pick_color(self, button: QPushButton, title: str, target: str) -> None:
+        c = QColorDialog.getColor(QColor(button.property("color")), self, title)
+        if not c.isValid():
+            return
+        value = c.name()
+        set_button_color(button, value)
+        if target.startswith("bg."):
+            self._bg_change(title, target[3:], value)
+        else:
+            self._style_change(title, target, value, -1)
+
+    def _on_bg_kind(self, _i: int) -> None:
+        kind = self.bg_kind.currentData()
+        if kind == "image" and not self.project.style.background.image:
+            self._choose_bg_image()
+            if not self.project.style.background.image:
+                self.bg_kind.setCurrentIndex(self.bg_kind.findData(self.project.style.background.kind))
+                return
+        self._bg_change("Hintergrund", "kind", kind)
+        self._update_bg_widgets()
+
+    def _choose_bg_image(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Hintergrundbild wählen", self._last_dir(), "Bilder (*.jpg *.jpeg *.png *.webp *.tif *.tiff *.heic *.heif)"
+        )
+        if path:
+            def fn():
+                self.project.style.background.image = path
+                self.project.style.background.kind = "image"
+
+            self.change("Hintergrundbild", fn)
+            self._sync_controls()
+
+    def _bg_from_selected(self) -> None:
+        idx = self.canvas.selected
+        if idx < 0:
+            QMessageBox.information(self, "Unschärfe-Hintergrund", "Bitte zuerst ein Feld in der Collage anklicken.")
+            return
+
+        def fn():
+            self.project.style.background.kind = "blur"
+            self.project.style.background.blur_photo = idx
+
+        self.change("Unschärfe-Hintergrund", fn)
+        self._sync_controls()
+
+    def _threshold_change(self, which: str, value: int) -> None:
+        th = self.project.thresholds
+        if getattr(th, which) == value:
+            return
+        self.change("Ampel-Schwelle", lambda: setattr(th, which, float(value)), MERGE_TH)
+
+    # ================================================================ profiles
+    def _fill_profiles(self) -> None:
+        self.profile_combo.blockSignals(True)
+        self.profile_combo.clear()
+        names = [p.name for p in self.store.list()]
+        if self.project.profile.name not in names:
+            names.append(self.project.profile.name)  # profile embedded in a project
+        self.profile_combo.addItems(names)
+        self.profile_combo.setCurrentText(self.project.profile.name)
+        self.profile_combo.blockSignals(False)
+
+    def _on_profile_chosen(self, _i: int) -> None:
+        name = self.profile_combo.currentText()
+        p = self.store.get(name)
+        if p is None or p.name == self.project.profile.name and p == self.project.profile:
+            return
+        self.settings.setValue("profile", p.name)
+        self.change("Format", lambda: setattr(self.project, "profile", p), relayout=True)
+        self.canvas.rebuild()
+
+    def manage_profiles(self) -> None:
+        dlg = ProfileDialog(self.store, self.project.profile.name, self)
+        if dlg.exec():
+            name = dlg.selected_name()
+            p = self.store.get(name) if name else None
+            if p is not None:
+                self.settings.setValue("profile", p.name)
+                self.change("Format", lambda: setattr(self.project, "profile", p), relayout=True)
+                self.canvas.rebuild()
+        self._fill_profiles()
+
+    # ================================================================ photos
+    def _import(self, paths: list[Path], as_folder: Path | None = None) -> None:
+        files = expand_paths(paths, recursive=as_folder is None)
+        if as_folder is not None:
+            files = scan_folder(as_folder)
+        if not files:
+            self.statusBar().showMessage("Keine unterstützten Bilder gefunden.", 6000)
+            return
+        self.setCursor(Qt.CursorShape.WaitCursor)
+        try:
+            infos, failed = read_infos([f for f in files if f not in self.infos])
+        finally:
+            self.unsetCursor()
+        self.infos.update(infos)
+        good = [f for f in files if f in self.infos]
+
+        def fn():
+            if as_folder is not None:
+                self.project.watch_folder = as_folder
+            self.project.add_photos(good, self.infos)
+
+        self.change("Fotos hinzufügen", fn, relayout=True)
+        for p in good:
+            self.proxies.request(p)
+        self._watch(self.project.watch_folder)
+        self.pool.set_photos(self.project.photos, set(self.project.active_photos()), self.project.focus)
+        msg = f"{len(good)} Fotos übernommen."
+        if failed:
+            msg += f" {len(failed)} Dateien konnten nicht gelesen werden: " + ", ".join(p.name for p in failed[:5])
+        self.statusBar().showMessage(msg, 8000)
+
+    def open_folder(self, folder: Path) -> None:
+        if self.project.photos and not self._maybe_save():
+            return
+        self._new_project_state()
+        self.settings.setValue("lastDir", str(folder))
+        self._import([folder], as_folder=folder)
+        self.undo.clear()
+
+    def open_folder_dialog(self) -> None:
+        folder = QFileDialog.getExistingDirectory(self, "Ordner mit Fotos öffnen", self._last_dir())
+        if folder:
+            self.open_folder(Path(folder))
+
+    def add_photos_dialog(self) -> None:
+        files, _ = QFileDialog.getOpenFileNames(
+            self, "Fotos hinzufügen", self._last_dir(), "Bilder (*.jpg *.jpeg *.png *.webp *.tif *.tiff *.heic *.heif)"
+        )
+        if files:
+            self._import([Path(f) for f in files])
+
+    def _on_files_dropped(self, paths: list[Path], cell: int) -> None:
+        if not self.project.photos and len(paths) == 1 and paths[0].is_dir():
+            self.open_folder(paths[0])
+            return
+        if cell >= 0 and len(paths) == 1 and paths[0].is_file():
+            path = paths[0]
+            if path not in self.infos:
+                infos, failed = read_infos([path])
+                if failed:
+                    self.statusBar().showMessage(f"Kann {path.name} nicht lesen.", 6000)
+                    return
+                self.infos.update(infos)
+            self.proxies.request(path)
+
+            def fn():
+                self.project.add_photos([path], self.infos)
+                self.project.place_photo(cell, path)
+
+            self.change("Foto in Feld einsetzen", fn)
+            self.pool.set_photos(self.project.photos, set(self.project.active_photos()), self.project.focus)
+            return
+        self._import(paths)
+
+    def _toggle_used(self, paths: list[Path]) -> None:
+        def fn():
+            for p in paths:
+                if p in self.project.excluded:
+                    self.project.excluded.discard(p)
+                else:
+                    self.project.excluded.add(p)
+
+        self.change("Foto verwenden / nicht verwenden", fn, relayout=True)
+
+    def _toggle_focus(self, path: Path) -> None:
+        def fn():
+            if path in self.project.focus:
+                self.project.focus.discard(path)
+            else:
+                self.project.focus.add(path)
+                self.project.excluded.discard(path)
+
+        self.change("Hauptbild", fn, relayout=True)
+
+    def _remove_photos(self, paths: list[Path]) -> None:
+        self.change("Fotos entfernen", lambda: self.project.remove_photos(paths), relayout=True)
+        self.pool.set_photos(self.project.photos, set(self.project.active_photos()), self.project.focus)
+
+    # ================================================================ canvas interaction
+    def _on_crop(self, index: int, crop: Crop, final: bool, before: Crop | None, merge: bool) -> None:
+        if index >= len(self.project.cells):
+            return
+        path = self.project.cells[index].path
+        if not final:
+            self.project.crops[path] = crop
+            self.canvas.refresh()
+            return
+        prev = before if before is not None else self.project.crops.get(path, Crop())
+        self.project.crops[path] = prev  # snapshot "before" with the old crop
+
+        def fn():
+            if crop == Crop():
+                self.project.crops.pop(path, None)
+            else:
+                self.project.crops[path] = crop
+
+        self.change("Ausschnitt", fn, MERGE_CROP * 1000 + index if merge else -1)
+
+    def _on_swap(self, a: int, b: int) -> None:
+        self.change("Fotos tauschen", lambda: self.project.swap_cells(a, b))
+
+    def _on_photo_dropped(self, cell: int, path: Path) -> None:
+        if path not in self.infos:
+            return
+        self.change("Foto ersetzen", lambda: self.project.place_photo(cell, path))
+
+    def _cell_menu(self, index: int, pos) -> None:
+        menu = QMenu(self)
+        a_reset = menu.addAction("Ausschnitt zurücksetzen")
+        a_focus = menu.addAction("Als Hauptbild markieren (an/aus)")
+        a_blur = menu.addAction("Als Unschärfe-Hintergrund verwenden")
+        menu.addSeparator()
+        a_remove = menu.addAction("Aus der Collage nehmen")
+        chosen = menu.exec(pos)
+        if chosen == a_reset:
+            self.reset_crop()
+        elif chosen == a_focus:
+            self.toggle_focus_selected()
+        elif chosen == a_blur:
+            self._bg_from_selected()
+        elif chosen == a_remove:
+            self.remove_selected_cell()
+
+    def _selected_cell_path(self) -> Path | None:
+        i = self.canvas.selected
+        if 0 <= i < len(self.project.cells):
+            return self.project.cells[i].path
+        return None
+
+    def reset_crop(self) -> None:
+        path = self._selected_cell_path()
+        if path is not None and path in self.project.crops:
+            self.change("Ausschnitt zurücksetzen", lambda: self.project.crops.pop(path, None))
+
+    def remove_selected_cell(self) -> None:
+        path = self._selected_cell_path()
+        if path is not None:
+            self.change("Foto aus der Collage nehmen", lambda: self.project.excluded.add(path), relayout=True)
+
+    def toggle_focus_selected(self) -> None:
+        path = self._selected_cell_path()
+        if path is not None:
+            self._toggle_focus(path)
+
+    # ================================================================ folder watching
+    def _watch(self, folder: Path | None) -> None:
+        dirs = self._watcher.directories()
+        if dirs:
+            self._watcher.removePaths(dirs)
+        if folder is not None and folder.is_dir():
+            self._watcher.addPath(str(folder))
+
+    def _check_folder(self) -> None:
+        folder = self.project.watch_folder
+        if folder is None or not folder.is_dir():
+            return
+        current = set(scan_folder(folder))
+        known = {p for p in self.project.photos if p.parent == folder}
+        new = sorted(p for p in current - known if p not in self._ignored_files)
+        gone = sorted(p for p in known - current)
+        if not new and not gone:
+            self.banner.hide()
+            return
+        parts = []
+        if new:
+            parts.append(f"{len(new)} neue{'s' if len(new) == 1 else ''} Foto{'s' if len(new) != 1 else ''}")
+        if gone:
+            parts.append(f"{len(gone)} entfernt")
+        self.banner_label.setText(f"Ordner „{folder.name}“ hat sich geändert: {', '.join(parts)}.")
+        self._pending_folder_change = (new, gone)
+        self.banner.show()
+
+    def _apply_folder_change(self) -> None:
+        self.banner.hide()
+        if not self._pending_folder_change:
+            return
+        new, gone = self._pending_folder_change
+        self._pending_folder_change = None
+        infos, _ = read_infos(new)
+        self.infos.update(infos)
+        new = [p for p in new if p in self.infos]
+
+        def fn():
+            self.project.remove_photos(gone)
+            self.project.add_photos(new, self.infos)
+
+        self.change("Ordner aktualisiert", fn, relayout=True)
+        for p in new:
+            self.proxies.request(p)
+        self.pool.set_photos(self.project.photos, set(self.project.active_photos()), self.project.focus)
+
+    def _ignore_folder_change(self) -> None:
+        self.banner.hide()
+        if self._pending_folder_change:
+            self._ignored_files.update(self._pending_folder_change[0])
+        self._pending_folder_change = None
+
+    # ================================================================ project files
+    def _new_project_state(self) -> None:
+        profile = self.project.profile
+        style = deepcopy(self.project.style)
+        th = deepcopy(self.project.thresholds)
+        self.project = Project(profile=profile, style=style, thresholds=th, quality=self.project.quality)
+        self.project_path = None
+        self.suggestions, self.suggestion_paths = [], []
+        self._ignored_files.clear()
+        self.banner.hide()
+        self._watch(None)
+        self.undo.clear()
+        self._sync_controls()
+        self._refresh_all()
+
+    def new_project(self) -> None:
+        if self._maybe_save():
+            self._new_project_state()
+
+    def open_project(self, path: Path) -> None:
+        try:
+            prj = Project.load(path)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            QMessageBox.critical(self, "Projekt öffnen", f"Das Projekt konnte nicht geöffnet werden:\n{exc}")
+            return
+        self.project = prj
+        self.project_path = Path(path)
+        self.infos = {}
+        infos, _ = read_infos([p for p in prj.photos if p.exists()])
+        self.infos.update(infos)
+        for p in infos:
+            self.proxies.request(p)
+        self.undo.clear()
+        self._watch(prj.watch_folder)
+        self._sync_controls()
+        self._refresh_all()
+        self.compute_layout(apply=False)  # suggestion list only; cells stay as saved
+        missing = prj.missing_files()
+        if missing:
+            r = QMessageBox.question(
+                self,
+                "Fehlende Fotos",
+                f"{len(missing)} Fotos wurden nicht gefunden (z. B. {missing[0].name}).\n"
+                "Ordner auswählen, in dem nach ihnen gesucht werden soll?",
+            )
+            if r == QMessageBox.StandardButton.Yes:
+                self.relink_dialog()
+        QTimer.singleShot(0, self._check_folder)
+
+    def open_project_dialog(self) -> None:
+        if not self._maybe_save():
+            return
+        path, _ = QFileDialog.getOpenFileName(self, "Projekt öffnen", self._last_dir(), f"Collagen-Projekt (*{FILE_SUFFIX})")
+        if path:
+            self.open_project(Path(path))
+
+    def save_project(self) -> bool:
+        if self.project_path is None:
+            return self.save_project_as()
+        try:
+            self.project.save(self.project_path)
+        except OSError as exc:
+            QMessageBox.critical(self, "Speichern", f"Speichern fehlgeschlagen:\n{exc}")
+            return False
+        self.undo.setClean()
+        self.statusBar().showMessage(f"Gespeichert: {self.project_path}", 5000)
+        self._update_title()
+        return True
+
+    def save_project_as(self) -> bool:
+        folder = self.project.watch_folder
+        default = (folder.parent / f"{folder.name}{FILE_SUFFIX}") if folder else Path(self._last_dir()) / f"Collage{FILE_SUFFIX}"
+        path, _ = QFileDialog.getSaveFileName(self, "Projekt speichern", str(default), f"Collagen-Projekt (*{FILE_SUFFIX})")
+        if not path:
+            return False
+        if not path.endswith(FILE_SUFFIX):
+            path += FILE_SUFFIX
+        self.project_path = Path(path)
+        return self.save_project()
+
+    def relink_dialog(self) -> None:
+        missing = self.project.missing_files()
+        if not missing:
+            QMessageBox.information(self, "Neu verknüpfen", "Alle Fotos sind vorhanden.")
+            return
+        folder = QFileDialog.getExistingDirectory(self, "Ordner mit den verschobenen Fotos wählen", self._last_dir())
+        if not folder:
+            return
+        found: dict = {}
+
+        def fn():
+            found.update(self.project.relink(Path(folder)))
+
+        self.change("Fotos neu verknüpfen", fn)
+        infos, _ = read_infos(list(found.values()))
+        self.infos.update(infos)
+        for p in infos:
+            self.proxies.request(p)
+        self._refresh_all()
+        rest = len(self.project.missing_files())
+        QMessageBox.information(
+            self, "Neu verknüpfen", f"{len(found)} Fotos gefunden." + (f" {rest} fehlen weiterhin." if rest else "")
+        )
+
+    def _maybe_save(self) -> bool:
+        if self.undo.isClean() or not self.project.photos:
+            return True
+        r = QMessageBox.question(
+            self,
+            "Ungespeicherte Änderungen",
+            "Das Projekt wurde geändert. Jetzt speichern?",
+            QMessageBox.StandardButton.Save | QMessageBox.StandardButton.Discard | QMessageBox.StandardButton.Cancel,
+        )
+        if r == QMessageBox.StandardButton.Save:
+            return self.save_project()
+        return r == QMessageBox.StandardButton.Discard
+
+    # ================================================================ export
+    def export_dialog(self) -> None:
+        if not self.project.cells:
+            QMessageBox.information(self, "Export", "Die Collage ist noch leer.")
+            return
+        missing = [c.path for c in self.project.cells if c.path not in self.infos or not c.path.exists()]
+        if missing:
+            QMessageBox.warning(self, "Export", f"{len(missing)} Fotos fehlen. Bitte zuerst neu verknüpfen.")
+            return
+        folder = self.project.watch_folder
+        base = folder.parent if folder else Path(self._last_dir(key="lastExportDir"))
+        name = f"{folder.name}.jpg" if folder else "Collage.jpg"
+        last = self.settings.value("lastExportDir")
+        if last and not folder:
+            base = Path(last)
+        path, _ = QFileDialog.getSaveFileName(self, "Collage exportieren", str(base / name), "JPEG (*.jpg *.jpeg);;PNG (*.png)")
+        if not path:
+            return
+        path = Path(path)
+        if path.suffix.lower() not in (".jpg", ".jpeg", ".png"):
+            path = path.with_suffix(".jpg")
+        if folder and path.parent == folder:
+            self._ignored_files.add(path)
+        self.settings.setValue("lastExportDir", str(path.parent))
+
+        layout, photos, crops = self.project.render_inputs(self.infos)
+        dlg = QProgressDialog("Collage wird in voller Auflösung berechnet …", None, 0, len(layout.cells), self)
+        dlg.setWindowTitle("Export")
+        dlg.setWindowModality(Qt.WindowModality.WindowModal)
+        dlg.setMinimumDuration(0)
+        dlg.setValue(0)
+        self.export_btn.setEnabled(False)
+
+        def done(report):
+            dlg.close()
+            self.export_btn.setEnabled(True)
+            w = report.worst
+            text = report.text()
+            if w is not None and w.status != "green":
+                text += "\n\nHinweis: Mindestens ein Foto liegt unter der Ampel-Schwelle für Grün."
+            QMessageBox.information(self, "Export abgeschlossen", text)
+            self.statusBar().showMessage(f"Exportiert: {report.path}", 8000)
+
+        def failed(msg):
+            dlg.close()
+            self.export_btn.setEnabled(True)
+            QMessageBox.critical(self, "Export fehlgeschlagen", msg)
+
+        run_async(
+            export,
+            path,
+            deepcopy(self.project.profile),
+            layout,
+            photos,
+            crops,
+            deepcopy(self.project.style),
+            self.project.quality,
+            deepcopy(self.project.thresholds),
+            on_done=done,
+            on_error=failed,
+            on_progress=lambda d, t: dlg.setValue(d),
+        )
+
+    # ================================================================ refresh
+    def _sync_controls(self) -> None:
+        """Copy project values into the widgets without emitting changes."""
+        prj = self.project
+        widgets = [
+            self.kind_combo, self.keep_order, self.order_combo, self.gap, self.margin, self.border, self.radius,
+            self.bg_kind, self.bg_angle, self.th_green, self.th_yellow, self.quality, self.columns_spin,
+        ]
+        for w in widgets:
+            w.blockSignals(True)
+        self.kind_combo.setCurrentIndex(max(0, self.kind_combo.findData(prj.layout_kind)))
+        self.keep_order.setChecked(prj.keep_order)
+        self.order_combo.setCurrentIndex(max(0, self.order_combo.findData(prj.order)))
+        self.gap.setValue(prj.style.gap_mm)
+        self.margin.setValue(prj.style.margin_mm)
+        self.border.setValue(prj.style.border_mm)
+        self.radius.setValue(prj.style.radius_mm)
+        set_button_color(self.border_color, prj.style.border_color)
+        bg = prj.style.background
+        self.bg_kind.setCurrentIndex(max(0, self.bg_kind.findData(bg.kind)))
+        set_button_color(self.bg_color, bg.color)
+        set_button_color(self.bg_color2, bg.color2)
+        self.bg_angle.setValue(int(bg.angle))
+        self.th_green.setValue(int(prj.thresholds.green))
+        self.th_yellow.setValue(int(prj.thresholds.yellow))
+        self.quality.setValue(prj.quality)
+        for w in widgets:
+            w.blockSignals(False)
+        self._fill_profiles()
+        self._update_kind_widgets()
+        self._update_bg_widgets()
+        self.pool.set_photos(prj.photos, set(prj.active_photos()), prj.focus)
+
+    def _update_kind_widgets(self) -> None:
+        grid = self.kind_combo.currentData() == "grid"
+        self.columns_spin.setVisible(grid)
+        self.columns_label.setVisible(grid)
+
+    def _update_bg_widgets(self) -> None:
+        kind = self.bg_kind.currentData()
+        self.bg_color2.setVisible(kind == "gradient")
+        self.bg_angle.setVisible(kind == "gradient")
+        self.bg_color.setVisible(kind in ("color", "gradient"))
+        self.bg_colors_label.setVisible(kind in ("color", "gradient"))
+        self.bg_image_btn.setVisible(kind == "image")
+        self.bg_blur_btn.setVisible(kind == "blur")
+
+    def _refresh_all(self, rebuild: bool = True) -> None:
+        prj = self.project
+        if rebuild or len(self.canvas._cells) != len(prj.cells) or self.canvas.project is not prj:
+            self.canvas.set_project(prj, self.infos)
+        else:
+            self.canvas.refresh()
+        self.canvas._bg.update()
+        self.pool.update_state(set(prj.active_photos()), prj.focus)
+        n_all, n_used = len(prj.photos), len(prj.active_photos())
+        self.pool_label.setText(f"<b>{n_all}</b> Fotos, davon <b>{n_used}</b> in der Collage")
+        w, h = prj.profile.size_px
+        self.profile_info.setText(f"{prj.profile.width_mm:g} × {prj.profile.height_mm:g} mm · {w} × {h} px")
+        self.empty_hint.setVisible(not prj.photos)
+        self._position_hint()
+        self._refresh_suggestion_thumbs()
+        self._update_ampel()
+        self._update_title()
+
+    def _position_hint(self) -> None:
+        self.empty_hint.resize(self.canvas.size())
+        self.empty_hint.move(0, 0)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._position_hint()
+
+    def _update_ampel(self) -> None:
+        dpis = self.canvas.cell_dpis()
+        if not dpis:
+            self.ampel_label.setText("Noch keine Fotos in der Collage.")
+            self.status_ampel.setText("")
+            return
+        th = self.project.thresholds
+        worst_i, worst = min(dpis, key=lambda x: x[1])
+        status = th.status(worst)
+        name = self.project.cells[worst_i].path.name
+        counts = {s: sum(1 for _, d in dpis if th.status(d) == s) for s in ("green", "yellow", "red")}
+        color = STATUS_COLORS[status].name()
+        self.ampel_label.setText(
+            f"<span style='color:{color}; font-size:16pt;'>●</span> <b>Gesamt: {STATUS_LABELS[status]}</b><br>"
+            f"Schlechtestes Foto: {name} – {worst:.0f} dpi<br>"
+            f"grün {counts['green']} · gelb {counts['yellow']} · rot {counts['red']}"
+        )
+        self.status_ampel.setText(f"<span style='color:{color}'>●</span> {STATUS_LABELS[status]} · min. {worst:.0f} dpi")
+
+    def _refresh_suggestion_thumbs(self) -> None:
+        self.sugg_list.clear()
+        prj = self.project
+        cw, ch = prj.profile.canvas_width_mm, prj.profile.canvas_height_mm
+        b = prj.profile.bleed_mm
+        size = 96
+        scale = size / max(cw, ch)
+        for i, lay in enumerate(self.suggestions):
+            pix = QPixmap(size, size)
+            pix.fill(QColor(0, 0, 0, 0))
+            p = QPainter(pix)
+            p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            ox, oy = (size - cw * scale) / 2, (size - ch * scale) / 2
+            p.fillRect(int(ox), int(oy), round(cw * scale), round(ch * scale), QColor(prj.style.background.color))
+            for cell in lay.cells:
+                r = cell.rect
+                x, y = ox + (r.x + b) * scale, oy + (r.y + b) * scale
+                tw, th = max(1, round(r.w * scale)), max(1, round(r.h * scale))
+                path = self.suggestion_paths[cell.photo]
+                img = self.proxies.get(path)
+                if img is not None:
+                    scaled = img.scaled(tw, th, Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation)
+                    sx, sy = (scaled.width() - tw) // 2, (scaled.height() - th) // 2
+                    p.drawImage(round(x), round(y), scaled, sx, sy, tw, th)
+                else:
+                    p.fillRect(round(x), round(y), tw, th, QColor("#aaaaaa"))
+            p.end()
+            item = QListWidgetItem(QIcon(pix), lay.label)
+            item.setToolTip(f"{lay.label} – Bewertung {lay.score:.2f} (kleiner ist besser)")
+            self.sugg_list.addItem(item)
+            if i == prj.variant:
+                item.setSelected(True)
+
+    def _update_title(self) -> None:
+        try:
+            clean = self.undo.isClean()
+        except RuntimeError:  # during shutdown
+            return
+        name = self.project_path.name if self.project_path else (
+            self.project.watch_folder.name if self.project.watch_folder else "Neues Projekt"
+        )
+        dirty = "" if clean else " •"
+        self.setWindowTitle(f"{name}{dirty} – {APP_TITLE}")
+
+    def _last_dir(self, key: str = "lastDir") -> str:
+        return str(self.settings.value(key, str(Path.home() / "Bilder" if (Path.home() / "Bilder").is_dir() else Path.home())))
+
+    def about(self) -> None:
+        QMessageBox.about(
+            self,
+            "Über Collagen",
+            f"<h3>Collagen {__version__}</h3><p>Druckfertige Foto-Collagen für Kalender.</p>"
+            "<p>Läuft komplett offline. Originalfotos werden nie verändert.</p>",
+        )
+
+    def closeEvent(self, event) -> None:
+        if not self._maybe_save():
+            event.ignore()
+            return
+        self.settings.setValue("geometry", self.saveGeometry())
+        self.proxies.shutdown()
+        event.accept()

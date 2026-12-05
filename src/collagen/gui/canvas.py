@@ -1,0 +1,504 @@
+"""The collage canvas: live preview built from proxies, with guides and interaction.
+
+Scene units are millimetres in trim coordinates (origin = top-left trim corner).
+"""
+
+from __future__ import annotations
+
+import math
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from PySide6.QtCore import QByteArray, QMimeData, QPointF, QRectF, Qt, Signal
+from PySide6.QtGui import (
+    QBrush,
+    QColor,
+    QDrag,
+    QFont,
+    QImage,
+    QLinearGradient,
+    QPainter,
+    QPainterPath,
+    QPen,
+)
+from PySide6.QtWidgets import QGraphicsItem, QGraphicsScene, QGraphicsView, QMenu
+
+from ..core.layout import Rect, cell_dpi, visible_pixels
+from ..core.photos import is_supported
+from ..core.render import Crop, clamp_crop, crop_box, render_background
+from .proxies import build_proxy, pil_to_qimage
+
+if TYPE_CHECKING:
+    from ..core.photos import PhotoInfo
+    from ..core.project import Project
+    from .proxies import ProxyCache
+
+MIME_CELL = "application/x-collagen-cell"
+MIME_PHOTO = "application/x-collagen-photo"
+
+STATUS_COLORS = {"green": QColor("#2e9d4f"), "yellow": QColor("#e5b700"), "red": QColor("#d93636")}
+STATUS_LABELS = {"green": "grün", "yellow": "gelb", "red": "rot"}
+
+
+def qrect(r: Rect) -> QRectF:
+    return QRectF(r.x, r.y, r.w, r.h)
+
+
+class BackgroundItem(QGraphicsItem):
+    def __init__(self, view: "CanvasView"):
+        super().__init__()
+        self.view = view
+        self._cache_key = None
+        self._cache_img: QImage | None = None
+        self.setZValue(-10)
+        self.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+
+    def boundingRect(self) -> QRectF:
+        return self.view.canvas_rect()
+
+    def paint(self, painter: QPainter, option, widget=None) -> None:
+        prj = self.view.project
+        if prj is None:
+            return
+        rect = self.boundingRect()
+        bg = prj.style.background
+        if bg.kind == "gradient":
+            a = math.radians(bg.angle)
+            c = rect.center()
+            half = 0.5 * (abs(math.cos(a)) * rect.width() + abs(math.sin(a)) * rect.height())
+            d = QPointF(math.cos(a) * half, math.sin(a) * half)
+            g = QLinearGradient(c - d, c + d)
+            g.setColorAt(0, QColor(bg.color))
+            g.setColorAt(1, QColor(bg.color2))
+            painter.fillRect(rect, QBrush(g))
+        elif bg.kind in ("image", "blur"):
+            img = self._background_image()
+            if img is not None:
+                painter.drawImage(rect, img)
+            else:
+                painter.fillRect(rect, QColor(bg.color))
+        else:
+            painter.fillRect(rect, QColor(bg.color))
+
+    def _background_image(self) -> QImage | None:
+        prj = self.view.project
+        bg = prj.style.background
+        photos = [self.view.infos[c.path] for c in prj.cells if c.path in self.view.infos]
+        blur_path = photos[min(bg.blur_photo, len(photos) - 1)].path if photos and bg.kind == "blur" else None
+        key = (bg.kind, bg.image, blur_path, bg.blur_radius_mm, prj.profile.canvas_width_mm, prj.profile.canvas_height_mm)
+        if key != self._cache_key:
+            self._cache_key = key
+            rect = self.boundingRect()
+            w = 600
+            h = max(1, round(w * rect.height() / rect.width()))
+            try:
+                pil = render_background(
+                    (w, h), bg, photos, w / rect.width(), proxy_loader=lambda info: build_proxy(info.path)
+                )
+                self._cache_img = pil_to_qimage(pil)
+            except OSError:
+                self._cache_img = None
+        return self._cache_img
+
+
+class CellItem(QGraphicsItem):
+    def __init__(self, view: "CanvasView", index: int):
+        super().__init__()
+        self.view = view
+        self.index = index
+        self._press: QPointF | None = None
+        self._press_crop: Crop | None = None
+        self._drag_mode = False
+        self.setAcceptHoverEvents(True)
+        self.setCursor(Qt.CursorShape.OpenHandCursor)
+
+    # geometry ------------------------------------------------------
+    @property
+    def cell(self):
+        return self.view.project.cells[self.index]
+
+    @property
+    def info(self) -> "PhotoInfo | None":
+        return self.view.infos.get(self.cell.path)
+
+    def rect(self) -> QRectF:
+        return qrect(self.cell.rect)
+
+    def inner(self) -> Rect:
+        return self.cell.rect.inset(self.view.project.style.border_mm)
+
+    def crop(self) -> Crop:
+        return self.view.project.crops.get(self.cell.path, Crop())
+
+    def boundingRect(self) -> QRectF:
+        return self.rect().adjusted(-1, -1, 1, 1)
+
+    def shape(self) -> QPainterPath:
+        p = QPainterPath()
+        p.addRect(self.rect())
+        return p
+
+    def dpi(self) -> float:
+        info = self.info
+        if info is None:
+            return 0.0
+        return cell_dpi(info.width, info.height, self.cell.rect, self.view.project.style.border_mm, self.crop().zoom)
+
+    # painting ------------------------------------------------------
+    def paint(self, painter: QPainter, option, widget=None) -> None:
+        prj = self.view.project
+        style = prj.style
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        outer = self.rect()
+        inner = qrect(self.inner())
+        radius = style.radius_mm
+        if style.border_mm > 0:
+            path = QPainterPath()
+            path.addRoundedRect(outer, radius, radius)
+            painter.fillPath(path, QColor(style.border_color))
+        inner_r = max(0.0, radius - style.border_mm) if style.border_mm > 0 else radius
+        clip = QPainterPath()
+        clip.addRoundedRect(inner, inner_r, inner_r)
+        painter.save()
+        painter.setClipPath(clip)
+        info = self.info
+        img = self.view.proxies.get(self.cell.path) if info else None
+        if info is not None and img is not None and inner.width() > 0 and inner.height() > 0:
+            x0, y0, x1, y1 = crop_box(info.width, info.height, inner.width() / inner.height(), self.crop())
+            k = img.width() / info.width
+            painter.drawImage(inner, img, QRectF(x0 * k, y0 * k, (x1 - x0) * k, (y1 - y0) * k))
+        else:
+            painter.fillRect(inner, QColor("#c8c8c8"))
+            painter.setPen(QColor("#555"))
+            f = QFont()
+            f.setPointSizeF(4)
+            painter.setFont(f)
+            painter.drawText(inner, Qt.AlignmentFlag.AlignCenter, "fehlt" if info is None else "lädt …")
+        painter.restore()
+
+        if self.view.show_ampel and info is not None:
+            status = prj.thresholds.status(self.dpi())
+            r = 2.6
+            c = QPointF(inner.right() - r - 2, inner.top() + r + 2)
+            painter.setPen(QPen(QColor("white"), 0.6))
+            painter.setBrush(STATUS_COLORS[status])
+            painter.drawEllipse(c, r, r)
+        if self.cell.path in prj.focus:
+            painter.setPen(QPen(QColor("white"), 0.5))
+            painter.setBrush(QColor(0, 0, 0, 150))
+            star = QRectF(inner.left() + 2, inner.top() + 2, 7, 5)
+            painter.drawRoundedRect(star, 1, 1)
+            f = QFont()
+            f.setPointSizeF(3.2)
+            painter.setFont(f)
+            painter.drawText(star, Qt.AlignmentFlag.AlignCenter, "★")
+        if self.view.selected == self.index:
+            pen = QPen(QColor("#1f6feb"), 2)
+            pen.setCosmetic(True)
+            painter.setPen(pen)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRect(outer)
+
+    # interaction ---------------------------------------------------
+    def hoverEnterEvent(self, event) -> None:
+        info = self.info
+        if info is not None:
+            dpi = self.dpi()
+            status = STATUS_LABELS[self.view.project.thresholds.status(dpi)]
+            self.setToolTip(
+                f"{info.path.name}\n{info.width} × {info.height} px\n"
+                f"effektiv {dpi:.0f} dpi ({status})\n"
+                "Ziehen: Ausschnitt verschieben · Mausrad: zoomen\n"
+                "Strg+Ziehen: mit anderem Feld tauschen · Doppelklick: zurücksetzen"
+            )
+        super().hoverEnterEvent(event)
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() != Qt.MouseButton.LeftButton:
+            event.ignore()
+            return
+        self.view.select(self.index)
+        self._press = event.scenePos()
+        self._press_crop = self.crop()
+        self._drag_mode = bool(event.modifiers() & Qt.KeyboardModifier.ControlModifier)
+        if not self._drag_mode:
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+        event.accept()
+
+    def mouseMoveEvent(self, event) -> None:
+        if self._press is None:
+            return
+        delta = event.scenePos() - self._press
+        if self._drag_mode:
+            if delta.manhattanLength() > 3:
+                self._press = None
+                self._start_swap_drag()
+            return
+        info = self.info
+        if info is None:
+            return
+        inner = self.inner()
+        start = self._press_crop or Crop()
+        vw, vh = visible_pixels(info.width, info.height, inner.aspect)
+        f = vw / start.zoom / inner.w  # photo px per mm
+        moved = Crop(start.zoom, start.cx - delta.x() * f / info.width, start.cy - delta.y() * f / info.height)
+        self.view.crop_edited(self.index, clamp_crop(info.width, info.height, inner.aspect, moved), final=False)
+
+    def mouseReleaseEvent(self, event) -> None:
+        if self._press is not None and not self._drag_mode and self._press_crop is not None:
+            if self.crop() != self._press_crop:
+                self.view.crop_edited(self.index, self.crop(), final=True, before=self._press_crop)
+            elif self.crop() == Crop():
+                self.view.project.crops.pop(self.cell.path, None)
+        self._press = None
+        self._press_crop = None
+        self.setCursor(Qt.CursorShape.OpenHandCursor)
+
+    def mouseDoubleClickEvent(self, event) -> None:
+        self.view.crop_edited(self.index, Crop(), final=True, before=self.crop())
+
+    def wheelEvent(self, event) -> None:
+        info = self.info
+        if info is None:
+            return
+        inner = self.inner()
+        crop = self.crop()
+        steps = event.delta() / 120.0
+        zoom = min(8.0, max(1.0, crop.zoom * (1.15**steps)))
+        if zoom == crop.zoom:
+            event.accept()
+            return
+        x0, y0, x1, y1 = crop_box(info.width, info.height, inner.aspect, crop)
+        pos = event.scenePos()
+        rx = min(max((pos.x() - inner.x) / inner.w, 0.0), 1.0)
+        ry = min(max((pos.y() - inner.y) / inner.h, 0.0), 1.0)
+        px, py = x0 + rx * (x1 - x0), y0 + ry * (y1 - y0)
+        nw, nh = (x1 - x0) * crop.zoom / zoom, (y1 - y0) * crop.zoom / zoom
+        nx0, ny0 = px - rx * nw, py - ry * nh
+        new = Crop(zoom, (nx0 + nw / 2) / info.width, (ny0 + nh / 2) / info.height)
+        self.view.crop_edited(
+            self.index, clamp_crop(info.width, info.height, inner.aspect, new), final=True, before=crop, merge=True
+        )
+        event.accept()
+
+    def contextMenuEvent(self, event) -> None:
+        self.view.select(self.index)
+        self.view.cellMenuRequested.emit(self.index, event.screenPos())
+
+    def _start_swap_drag(self) -> None:
+        drag = QDrag(self.view)
+        mime = QMimeData()
+        mime.setData(MIME_CELL, QByteArray(str(self.index).encode()))
+        drag.setMimeData(mime)
+        img = self.view.proxies.get(self.cell.path)
+        if img is not None:
+            from PySide6.QtGui import QPixmap
+
+            drag.setPixmap(QPixmap.fromImage(img.scaled(96, 96, Qt.AspectRatioMode.KeepAspectRatio)))
+        drag.exec(Qt.DropAction.MoveAction)
+
+
+class OverlayItem(QGraphicsItem):
+    def __init__(self, view: "CanvasView"):
+        super().__init__()
+        self.view = view
+        self.setZValue(100)
+        self.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+
+    def boundingRect(self) -> QRectF:
+        return self.view.canvas_rect().adjusted(-30, -30, 30, 30)
+
+    def paint(self, painter: QPainter, option, widget=None) -> None:
+        prj = self.view.project
+        if prj is None:
+            return
+        p = prj.profile
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        trim = QRectF(0, 0, p.width_mm, p.height_mm)
+        canvas = self.view.canvas_rect()
+        if self.view.show_guides:
+            if p.bleed_mm > 0:
+                outside = QPainterPath()
+                outside.addRect(canvas)
+                inner = QPainterPath()
+                inner.addRect(trim)
+                painter.fillPath(outside.subtracted(inner), QColor(255, 255, 255, 110))
+                pen = QPen(QColor("#d93636"), 1)
+                pen.setCosmetic(True)
+                painter.setPen(pen)
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawRect(trim)
+            if p.safety_mm > 0:
+                pen = QPen(QColor("#1f6feb"), 1, Qt.PenStyle.DashLine)
+                pen.setCosmetic(True)
+                painter.setPen(pen)
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                s = p.safety_mm
+                painter.drawRect(trim.adjusted(s, s, -s, -s))
+        if self.view.show_zones:
+            painter.save()
+            painter.setClipRect(canvas)
+            pen = QPen(QColor(217, 54, 54, 220), 1)
+            pen.setCosmetic(True)
+            painter.setPen(pen)
+            painter.setBrush(QColor(217, 54, 54, 70))
+            for z in p.zones:
+                r = QRectF(z.x, z.y, z.w, z.h)
+                if z.kind == "ellipse":
+                    painter.drawEllipse(r)
+                else:
+                    painter.drawRect(r)
+            painter.restore()
+        # outline of the whole sheet
+        pen = QPen(QColor(0, 0, 0, 90), 1)
+        pen.setCosmetic(True)
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawRect(canvas)
+
+
+class CanvasView(QGraphicsView):
+    cellSelected = Signal(int)
+    cropChanged = Signal(int, object, bool, object, bool)  # index, crop, final, before, merge
+    swapRequested = Signal(int, int)
+    photoDropped = Signal(int, object)  # cell index, path
+    filesDropped = Signal(list, int)  # paths, cell index (-1 = none)
+    cellMenuRequested = Signal(int, object)
+
+    def __init__(self, proxies: "ProxyCache", parent=None):
+        super().__init__(parent)
+        self.proxies = proxies
+        self.project: Project | None = None
+        self.infos: dict[Path, PhotoInfo] = {}
+        self.selected = -1
+        self.show_guides = True
+        self.show_zones = True
+        self.show_ampel = True
+        self._scene = QGraphicsScene(self)
+        # few items whose geometry follows the project: no BSP index to keep in sync
+        self._scene.setItemIndexMethod(QGraphicsScene.ItemIndexMethod.NoIndex)
+        self.setScene(self._scene)
+        self.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setViewportUpdateMode(QGraphicsView.ViewportUpdateMode.FullViewportUpdate)
+        self.setBackgroundBrush(QColor("#8a8f98"))
+        self.setAcceptDrops(True)
+        self._cells: list[CellItem] = []
+        self._bg = BackgroundItem(self)
+        self._overlay = OverlayItem(self)
+        self._scene.addItem(self._bg)
+        self._scene.addItem(self._overlay)
+        proxies.ready.connect(lambda _p: self.viewport().update())
+
+    # ------------------------------------------------------------ state
+    def canvas_rect(self) -> QRectF:
+        if self.project is None:
+            return QRectF(0, 0, 100, 100)
+        p = self.project.profile
+        b = p.bleed_mm
+        return QRectF(-b, -b, p.canvas_width_mm, p.canvas_height_mm)
+
+    def set_project(self, project: "Project", infos: dict) -> None:
+        self.project = project
+        self.infos = infos
+        self.rebuild()
+
+    def rebuild(self) -> None:
+        for item in self._cells:
+            self._scene.removeItem(item)
+        self._cells = []
+        if self.project is None:
+            return
+        self._bg.prepareGeometryChange()
+        self._overlay.prepareGeometryChange()
+        for i in range(len(self.project.cells)):
+            item = CellItem(self, i)
+            self._scene.addItem(item)
+            self._cells.append(item)
+        if self.selected >= len(self._cells):
+            self.selected = -1
+        self._scene.setSceneRect(self.canvas_rect().adjusted(-8, -8, 8, 8))
+        self.fit()
+        self.viewport().update()
+
+    def refresh(self) -> None:
+        self.viewport().update()
+
+    def fit(self) -> None:
+        self.fitInView(self._scene.sceneRect(), Qt.AspectRatioMode.KeepAspectRatio)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self.fit()
+
+    def select(self, index: int) -> None:
+        self.selected = index
+        self.cellSelected.emit(index)
+        self.viewport().update()
+
+    def crop_edited(self, index: int, crop: Crop, final: bool, before: Crop | None = None, merge: bool = False):
+        self.cropChanged.emit(index, crop, final, before, merge)
+
+    def cell_dpis(self) -> list[tuple[int, float]]:
+        return [(c.index, c.dpi()) for c in self._cells if c.info is not None]
+
+    # ------------------------------------------------------------ mouse on empty area
+    def mousePressEvent(self, event) -> None:
+        item = self.itemAt(event.position().toPoint())
+        if not isinstance(item, CellItem):
+            self.select(-1)
+        super().mousePressEvent(event)
+
+    def wheelEvent(self, event) -> None:
+        item = self.itemAt(event.position().toPoint())
+        if isinstance(item, CellItem):
+            super().wheelEvent(event)
+        else:
+            event.accept()
+
+    # ------------------------------------------------------------ drag & drop
+    def _cell_at(self, pos) -> int:
+        for item in self.items(pos):
+            if isinstance(item, CellItem):
+                return item.index
+        return -1
+
+    def dragEnterEvent(self, event) -> None:
+        md = event.mimeData()
+        if md.hasFormat(MIME_CELL) or md.hasFormat(MIME_PHOTO) or md.hasUrls():
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dragMoveEvent(self, event) -> None:
+        md = event.mimeData()
+        pos = event.position().toPoint()
+        if md.hasFormat(MIME_CELL) or md.hasFormat(MIME_PHOTO):
+            if self._cell_at(pos) >= 0:
+                event.acceptProposedAction()
+            else:
+                event.ignore()
+        elif md.hasUrls():
+            event.acceptProposedAction()
+
+    def dropEvent(self, event) -> None:
+        md = event.mimeData()
+        target = self._cell_at(event.position().toPoint())
+        if md.hasFormat(MIME_CELL):
+            src = int(bytes(md.data(MIME_CELL)).decode())
+            if target >= 0 and target != src:
+                self.swapRequested.emit(src, target)
+            event.acceptProposedAction()
+        elif md.hasFormat(MIME_PHOTO):
+            path = Path(bytes(md.data(MIME_PHOTO)).decode())
+            if target >= 0:
+                self.photoDropped.emit(target, path)
+            event.acceptProposedAction()
+        elif md.hasUrls():
+            paths = [Path(u.toLocalFile()) for u in md.urls() if u.isLocalFile()]
+            paths = [p for p in paths if p.is_dir() or is_supported(p)]
+            if paths:
+                self.filesDropped.emit(paths, target)
+            event.acceptProposedAction()
