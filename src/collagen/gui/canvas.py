@@ -23,9 +23,10 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QGraphicsItem, QGraphicsScene, QGraphicsView, QMenu
 
-from ..core.layout import Rect, cell_dpi, visible_pixels
+from ..core.layout import Rect, cell_dpi, photo_area, visible_pixels
 from ..core.photos import is_supported
-from ..core.render import Crop, clamp_crop, crop_box, render_background
+from ..core.render import POLAROID_COLOR, SHADOW_OFFSET_MM, Crop, clamp_crop, crop_box, render_background
+from ..core.shapes import rings_in_box
 from .proxies import build_proxy, pil_to_qimage
 
 if TYPE_CHECKING:
@@ -112,6 +113,16 @@ class CellItem(QGraphicsItem):
         self._hover = False
         self.setAcceptHoverEvents(True)
         self.setCursor(Qt.CursorShape.OpenHandCursor)
+        self.sync_transform()
+
+    def sync_transform(self) -> None:
+        """Rotation about the cell centre; list order is the stacking order."""
+        if self.index >= len(self.view.project.cells):
+            return
+        self.prepareGeometryChange()
+        self.setTransformOriginPoint(self.rect().center())
+        self.setRotation(self.cell.angle)
+        self.setZValue(self.index)
 
     # geometry ------------------------------------------------------
     @property
@@ -126,13 +137,14 @@ class CellItem(QGraphicsItem):
         return qrect(self.cell.rect)
 
     def inner(self) -> Rect:
-        return self.cell.rect.inset(self.view.project.style.border_mm)
+        prj = self.view.project
+        return photo_area(self.cell.rect, prj.style.border_mm, prj.frame)
 
     def crop(self) -> Crop:
         return self.view.project.crops.get(self.cell.path, Crop())
 
     def boundingRect(self) -> QRectF:
-        return self.rect().adjusted(-1, -1, 1, 1)
+        return self.rect().adjusted(-1, -1, 4, 4)  # room for the shadow
 
     def shape(self) -> QPainterPath:
         p = QPainterPath()
@@ -151,7 +163,8 @@ class CellItem(QGraphicsItem):
         info = self.info
         if info is None:
             return 0.0
-        return cell_dpi(info.width, info.height, self.cell.rect, self.view.project.style.border_mm, self.crop().zoom)
+        prj = self.view.project
+        return cell_dpi(info.width, info.height, self.cell.rect, prj.style.border_mm, self.crop().zoom, frame=prj.frame)
 
     # painting ------------------------------------------------------
     def paint(self, painter: QPainter, option, widget=None) -> None:
@@ -161,8 +174,19 @@ class CellItem(QGraphicsItem):
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         outer = self.rect()
         inner = qrect(self.inner())
-        radius = style.radius_mm
-        if style.border_mm > 0:
+        polaroid = prj.frame == "polaroid"
+        radius = 0.0 if polaroid else style.radius_mm
+        if self.view.shape_path is not None and abs(self.cell.angle) < 0.01:
+            painter.setClipPath(self.view.shape_path)
+        if style.shadow:
+            painter.setPen(Qt.PenStyle.NoPen)
+            dx, dy = SHADOW_OFFSET_MM
+            for grow, alpha in ((1.2, 18), (0.7, 26), (0.25, 40)):
+                painter.setBrush(QColor(0, 0, 0, alpha))
+                painter.drawRoundedRect(outer.translated(dx, dy).adjusted(-grow, -grow, grow, grow), radius + grow, radius + grow)
+        if polaroid:
+            painter.fillRect(outer, QColor(POLAROID_COLOR))
+        elif style.border_mm > 0:
             path = QPainterPath()
             path.addRoundedRect(outer, radius, radius)
             painter.fillPath(path, QColor(style.border_color))
@@ -170,7 +194,7 @@ class CellItem(QGraphicsItem):
         clip = QPainterPath()
         clip.addRoundedRect(inner, inner_r, inner_r)
         painter.save()
-        painter.setClipPath(clip)
+        painter.setClipPath(clip, Qt.ClipOperation.IntersectClip)
         info = self.info
         img = self.view.proxies.get(self.cell.path) if info else None
         if info is not None and img is not None and inner.width() > 0 and inner.height() > 0:
@@ -254,12 +278,12 @@ class CellItem(QGraphicsItem):
         if event.button() != Qt.MouseButton.LeftButton:
             event.ignore()
             return
-        if self._hover and self._on_remove_button(event.scenePos()):
+        if self._hover and self._on_remove_button(event.pos()):
             self.view.removeRequested.emit(self.index)
             event.accept()
             return
         self.view.select(self.index)
-        self._press = event.scenePos()
+        self._press = event.pos()  # item coordinates: follows the rotation
         self._press_crop = self.crop()
         self._drag_mode = bool(event.modifiers() & Qt.KeyboardModifier.ControlModifier)
         if not self._drag_mode:
@@ -269,7 +293,7 @@ class CellItem(QGraphicsItem):
     def mouseMoveEvent(self, event) -> None:
         if self._press is None:
             return
-        delta = event.scenePos() - self._press
+        delta = event.pos() - self._press
         if self._drag_mode:
             if delta.manhattanLength() > 3:
                 self._press = None
@@ -296,7 +320,7 @@ class CellItem(QGraphicsItem):
         self.setCursor(Qt.CursorShape.OpenHandCursor)
 
     def mouseDoubleClickEvent(self, event) -> None:
-        if self._on_remove_button(event.scenePos()):
+        if self._on_remove_button(event.pos()):
             return
         self.view.crop_edited(self.index, Crop(), final=True, before=self.crop())
 
@@ -312,7 +336,7 @@ class CellItem(QGraphicsItem):
             event.accept()
             return
         x0, y0, x1, y1 = crop_box(info.width, info.height, inner.aspect, crop)
-        pos = event.scenePos()
+        pos = event.pos()
         rx = min(max((pos.x() - inner.x) / inner.w, 0.0), 1.0)
         ry = min(max((pos.y() - inner.y) / inner.h, 0.0), 1.0)
         px, py = x0 + rx * (x1 - x0), y0 + ry * (y1 - y0)
@@ -345,7 +369,7 @@ class OverlayItem(QGraphicsItem):
     def __init__(self, view: "CanvasView"):
         super().__init__()
         self.view = view
-        self.setZValue(100)
+        self.setZValue(10000)
         self.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
 
     def boundingRect(self) -> QRectF:
@@ -435,6 +459,7 @@ class CanvasView(QGraphicsView):
         self.show_guides = True
         self.show_zones = True
         self.show_ampel = True
+        self.shape_path: QPainterPath | None = None
         self.drag_target = -1  # cell highlighted for "replace"
         self.drag_add = False  # whole sheet highlighted for "add"
         self._scene = QGraphicsScene(self)
@@ -473,6 +498,7 @@ class CanvasView(QGraphicsView):
         self._cells = []
         if self.project is None:
             return
+        self._update_shape_path()
         self._bg.prepareGeometryChange()
         self._overlay.prepareGeometryChange()
         for i in range(len(self.project.cells)):
@@ -486,7 +512,24 @@ class CanvasView(QGraphicsView):
         self.viewport().update()
 
     def refresh(self) -> None:
+        self._update_shape_path()
+        for item in self._cells:
+            item.sync_transform()
         self.viewport().update()
+
+    def _update_shape_path(self) -> None:
+        prj = self.project
+        if prj is None or prj.shape is None or prj.shape_box is None:
+            self.shape_path = None
+            return
+        path = QPainterPath()
+        path.setFillRule(Qt.FillRule.OddEvenFill)
+        for ring in rings_in_box(prj.shape, prj.shape_box):
+            path.moveTo(float(ring[0][0]), float(ring[0][1]))
+            for x, y in ring[1:]:
+                path.lineTo(float(x), float(y))
+            path.closeSubpath()
+        self.shape_path = path
 
     def fit(self) -> None:
         self.fitInView(self._scene.sceneRect(), Qt.AspectRatioMode.KeepAspectRatio)

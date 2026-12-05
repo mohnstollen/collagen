@@ -13,6 +13,7 @@ from .core.layout import KINDS, LayoutRequest, Thresholds, suggest
 from .core.photos import expand_paths, read_info, sort_photos
 from .core.profiles import ProfileStore
 from .core.render import Background, Style, content_area, export
+from .core.shapes import ShapeSpec
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -32,6 +33,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--border-color", default="#ffffff")
     p.add_argument("--radius", type=float, default=0.0, help="Eckenradius in mm")
     p.add_argument("--background", default="#ffffff", help="Hintergrundfarbe")
+    p.add_argument("--shape", choices=("heart", "circle", "star", "text"), default="heart", help="Form für --layout shape")
+    p.add_argument("--text", default="2027", help="Text für --shape text")
+    p.add_argument("--angle", type=float, default=10.0, help="max. Drehung für scatter/polaroid (Grad)")
+    p.add_argument("--shadow", action="store_true", help="Schatten (Standard bei scatter/polaroid)")
     p.add_argument("--quality", type=int, default=95)
     return p
 
@@ -65,6 +70,7 @@ def main(argv: list[str]) -> int:
         border_color=args.border_color,
         radius_mm=args.radius,
         background=Background(color=args.background),
+        shadow=args.shadow or args.layout in ("scatter", "polaroid"),
     )
     th = Thresholds()
     req = LayoutRequest(
@@ -76,6 +82,8 @@ def main(argv: list[str]) -> int:
         zones=profile.zones,
         thresholds=th,
         keep_order=args.keep_order,
+        shape=ShapeSpec(args.shape, args.text),
+        max_angle=args.angle,
     )
     layouts = suggest(req, args.layout, seed=args.seed, count=max(6, args.variant))
     layout = layouts[min(args.variant, len(layouts)) - 1]

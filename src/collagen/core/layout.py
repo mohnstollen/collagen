@@ -1,4 +1,8 @@
-"""Automatic layouts: grid, justified mosaic and hero (main photo + others).
+"""Automatic layouts.
+
+Gapless kinds: grid, justified mosaic, hero (main photo + others), strip (side by
+side). Free kinds: scatter ("Kreuz und quer") and polaroid with rotated, partly
+overlapping photos. Shape collages fill a heart, circle, star or text outline.
 
 All geometry is in mm, in the coordinate system of the final format (origin at the
 top-left trim corner; the bleed area has negative coordinates).
@@ -11,11 +15,32 @@ import math
 import random
 from dataclasses import dataclass, field
 
+import numpy as np
+
 from .profiles import Zone
+from .shapes import ShapeSpec, rasterize, rings_in_box, shape_aspect
 from .units import effective_dpi
 
-KINDS = ("grid", "mosaic", "hero")
-KIND_LABELS = {"auto": "Automatisch", "grid": "Raster", "mosaic": "Mosaik", "hero": "Hauptbild"}
+KINDS = ("grid", "mosaic", "hero", "strip", "scatter", "polaroid", "shape")
+AUTO_KINDS = ("grid", "mosaic", "hero")
+FREE_KINDS = ("scatter", "polaroid")  # rotated, overlapping photos
+KIND_LABELS = {
+    "auto": "Automatisch",
+    "grid": "Raster",
+    "mosaic": "Mosaik",
+    "hero": "Hauptbild",
+    "strip": "Nebeneinander",
+    "scatter": "Kreuz und quer",
+    "polaroid": "Polaroid",
+    "shape": "Form (Herz …)",
+}
+
+# Polaroid card proportions relative to the card width (classic: square photo,
+# narrow sides and top, wide bottom edge)
+POLAROID_SIDE = 0.052
+POLAROID_TOP = 0.065
+POLAROID_BOTTOM = 0.25
+POLAROID_ASPECT = 1.0 / (POLAROID_TOP + (1 - 2 * POLAROID_SIDE) + POLAROID_BOTTOM)
 
 
 @dataclass
@@ -49,8 +74,9 @@ class Rect:
 
 @dataclass
 class Cell:
-    rect: Rect
+    rect: Rect  # unrotated rectangle; rotation is about its centre
     photo: int  # index into the photo list of the request
+    angle: float = 0.0  # degrees, clockwise on screen
 
 
 @dataclass
@@ -59,9 +85,18 @@ class Layout:
     cells: list[Cell]
     score: float = 0.0
     label: str = ""
+    frame: str = "plain"  # "plain" or "polaroid"
+    shape: ShapeSpec | None = None
+    shape_box: Rect | None = None
+    penalty: float = 0.0  # extra score term computed by the generator
 
     def signature(self) -> tuple:
-        return tuple(sorted((round(c.rect.x, 1), round(c.rect.y, 1), round(c.rect.w, 1), round(c.rect.h, 1)) for c in self.cells))
+        return tuple(
+            sorted(
+                (round(c.rect.x, 1), round(c.rect.y, 1), round(c.rect.w, 1), round(c.rect.h, 1), round(c.angle, 1))
+                for c in self.cells
+            )
+        )
 
 
 @dataclass
@@ -89,6 +124,8 @@ class LayoutRequest:
     thresholds: Thresholds = field(default_factory=Thresholds)
     keep_order: bool = False
     columns: int | None = None  # fixed column count for the grid (None = automatic)
+    shape: ShapeSpec | None = None  # for kind "shape"
+    max_angle: float = 10.0  # rotation range for scatter/polaroid
 
     @property
     def n(self) -> int:
@@ -113,8 +150,18 @@ def visible_pixels(pw: int, ph: int, cell_aspect: float) -> tuple[float, float]:
     return float(pw), pw / cell_aspect
 
 
-def cell_dpi(pw: int, ph: int, rect: Rect, border: float = 0.0, zoom: float = 1.0) -> float:
-    inner = rect.inset(border)
+def photo_area(rect: Rect, border: float = 0.0, frame: str = "plain") -> Rect:
+    """The part of a cell that shows the photo (inside border or polaroid card)."""
+    if frame == "polaroid":
+        side, top = rect.w * POLAROID_SIDE, rect.w * POLAROID_TOP
+        inner_w = rect.w - 2 * side
+        inner_h = max(1e-6, min(inner_w, rect.h - top - rect.w * POLAROID_BOTTOM))
+        return Rect(rect.x + side, rect.y + top, inner_w, inner_h)
+    return rect.inset(border)
+
+
+def cell_dpi(pw: int, ph: int, rect: Rect, border: float = 0.0, zoom: float = 1.0, frame: str = "plain") -> float:
+    inner = photo_area(rect, border, frame)
     if inner.w <= 0 or inner.h <= 0:
         return float("inf")
     vw, _ = visible_pixels(pw, ph, inner.aspect)
@@ -166,7 +213,7 @@ def score_layout(layout: Layout, req: LayoutRequest) -> float:
     for c in cells:
         crops.append(crop_loss(req.aspects[c.photo], c.rect.aspect))
         pw, ph = req.pixel_sizes[c.photo]
-        res.append(_res_penalty(cell_dpi(pw, ph, c.rect, req.border), req.thresholds))
+        res.append(_res_penalty(cell_dpi(pw, ph, c.rect, req.border, frame=layout.frame), req.thresholds))
         zones.append(zone_overlap(c.rect, req.zones))
         areas.append(c.rect.area)
     n = len(cells)
@@ -178,7 +225,7 @@ def score_layout(layout: Layout, req: LayoutRequest) -> float:
         for c in cells:
             if c.photo in req.focus and c.rect.area < largest * 0.98:
                 focus_pen += 1.0
-    return (
+    return layout.penalty + (
         3.0 * (sum(crops) / n + 0.5 * max(crops))
         + 2.0 * (sum(res) / n + 0.5 * max(res))
         + 2.0 * (sum(zones) / n + 0.5 * max(zones))
@@ -446,6 +493,237 @@ def hero_candidates(req: LayoutRequest, photos: list[int], area: Rect, rng: rand
     return out
 
 
+# ---------------------------------------------------------------- strip
+
+
+def strip_candidates(req: LayoutRequest, photos: list[int], area: Rect) -> list[Layout]:
+    """Photos side by side in one row (or stacked in one column), optionally two rows."""
+    n = len(photos)
+    out = []
+    for vertical, label in ((False, "Nebeneinander"), (True, "Untereinander")):
+        rects = grid_rects([n], area, req.gap, vertical)
+        if all(r.w > 0 and r.h > 0 for r in rects):
+            out.append(Layout("strip", assign(photos, rects, req), label=label))
+    if n >= 4:
+        counts = [math.ceil(n / 2), n // 2]
+        for vertical, label in ((True, "Zwei Reihen nebeneinander"), (False, "Zwei Reihen untereinander")):
+            rects = grid_rects(counts, area, req.gap, vertical)
+            out.append(Layout("strip", assign(photos, rects, req), label=label))
+    return out
+
+
+# ---------------------------------------------------------------- free placement (scatter, polaroid)
+
+
+def free_area(area: Rect, zones: list[Zone], margin: float = 2.0) -> Rect:
+    """Area below keep-out zones at the top edge (spiral binding, hanging hole)."""
+    top = area.y
+    for z in zones:
+        if z.y <= area.y + 1.0 and z.x < area.x + area.w and z.x + z.w > area.x:
+            top = max(top, z.y + z.h + margin)
+    if top - area.y > 0.25 * area.h:
+        top = area.y
+    return Rect(area.x, top, area.w, area.h - (top - area.y))
+
+
+def rotated_half_extents(w: float, h: float, angle: float) -> tuple[float, float]:
+    a = math.radians(angle)
+    c, s = abs(math.cos(a)), abs(math.sin(a))
+    return (w * c + h * s) / 2, (w * s + h * c) / 2
+
+
+def _local_points(cell: Cell, k: int = 7) -> np.ndarray:
+    """k×k sample points of a (rotated) cell in world coordinates."""
+    r = cell.rect
+    u = (np.arange(k) + 0.5) / k - 0.5
+    lx, ly = np.meshgrid(u * r.w, u * r.h)
+    a = math.radians(cell.angle)
+    x = lx * math.cos(a) - ly * math.sin(a) + r.x + r.w / 2
+    y = lx * math.sin(a) + ly * math.cos(a) + r.y + r.h / 2
+    return np.column_stack((x.ravel(), y.ravel()))
+
+
+def _inside(points: np.ndarray, cell: Cell) -> np.ndarray:
+    r = cell.rect
+    a = -math.radians(cell.angle)
+    dx = points[:, 0] - (r.x + r.w / 2)
+    dy = points[:, 1] - (r.y + r.h / 2)
+    lx = dx * math.cos(a) - dy * math.sin(a)
+    ly = dx * math.sin(a) + dy * math.cos(a)
+    return (np.abs(lx) <= r.w / 2) & (np.abs(ly) <= r.h / 2)
+
+
+def score_free(layout: Layout, req: LayoutRequest) -> float:
+    """Score for overlapping layouts: hidden parts, empty page, resolution, zones."""
+    cells = layout.cells
+    if not cells:
+        return float("inf")
+    hidden = []
+    for i, c in enumerate(cells):
+        pts = _local_points(c)
+        covered = np.zeros(len(pts), dtype=bool)
+        for d in cells[i + 1 :]:
+            covered |= _inside(pts, d)
+        hidden.append(float(covered.mean()))
+    a = req.area
+    gx, gy = np.meshgrid(a.x + (np.arange(24) + 0.5) / 24 * a.w, a.y + (np.arange(24) + 0.5) / 24 * a.h)
+    grid = np.column_stack((gx.ravel(), gy.ravel()))
+    any_cell = np.zeros(len(grid), dtype=bool)
+    for c in cells:
+        any_cell |= _inside(grid, c)
+    coverage = float(any_cell.mean())
+    res = []
+    for c in cells:
+        pw, ph = req.pixel_sizes[c.photo]
+        res.append(_res_penalty(cell_dpi(pw, ph, c.rect, req.border, frame=layout.frame), req.thresholds))
+    zone_hits = []
+    for c in cells:
+        pts = _local_points(c, 5)
+        zone_hits.append(float(np.mean([any(z.contains(x, y) for z in req.zones) for x, y in pts])) if req.zones else 0.0)
+    n = len(cells)
+    over = [max(0.0, h - 0.18) for h in hidden]
+    return layout.penalty + (
+        4.0 * (sum(over) / n + 0.7 * max(over))
+        + 1.5 * max(0.0, 0.9 - coverage)
+        + 2.0 * (sum(res) / n + 0.5 * max(res))
+        + 2.0 * (sum(zone_hits) / n)
+    )
+
+
+def _row_counts(n: int, rows: int) -> list[int]:
+    base, extra = divmod(n, rows)
+    return [base + (1 if i < extra else 0) for i in range(rows)]
+
+
+def free_candidates(
+    req: LayoutRequest, photos: list[int], area: Rect, rng: random.Random, polaroid: bool, attempts: int = 12
+) -> list[Layout]:
+    region = free_area(area, req.zones).inset(3.0)  # room for the shadow
+    n = len(photos)
+    kind = "polaroid" if polaroid else "scatter"
+    out = []
+    variants = [("gestreut", False), ("geordnet", True)] if polaroid else [("", False)]
+    for name, tidy in variants:
+        mean_aspect = POLAROID_ASPECT if polaroid else sum(req.aspects[p] for p in photos) / n
+        r0 = math.sqrt(n * region.h * mean_aspect / max(region.w, 1e-6))
+        row_options = sorted({max(1, min(n, round(r0))), max(1, min(n, math.floor(r0))), max(1, min(n, math.ceil(r0)))})
+        for attempt in range(attempts):
+            rows = row_options[attempt % len(row_options)]
+            counts = _row_counts(n, rows)
+            order = list(photos)
+            if not req.keep_order:
+                rng.shuffle(order)
+            ch = region.h / rows
+            cells: list[Cell] = []
+            it = iter(order)
+            for ri, cnt in enumerate(counts):
+                cw = region.w / cnt
+                for ci in range(cnt):
+                    p = next(it)
+                    asp = POLAROID_ASPECT if polaroid else req.aspects[p]
+                    f = rng.uniform(0.84, 0.9) if tidy else rng.uniform(1.08, 1.28)
+                    bw, bh = cw * f, ch * f
+                    w, h = (bw, bw / asp) if bw / asp <= bh else (bh * asp, bh)
+                    jitter = 0.03 if tidy else 0.16
+                    cx = region.x + (ci + 0.5) * cw + rng.uniform(-jitter, jitter) * cw
+                    cy = region.y + (ri + 0.5) * ch + rng.uniform(-jitter, jitter) * ch
+                    max_a = min(3.0, req.max_angle) if tidy else req.max_angle
+                    angle = rng.uniform(-max_a, max_a)
+                    hx, hy = rotated_half_extents(w, h, angle)
+                    if 2 * hx > region.w or 2 * hy > region.h:  # too big: shrink to fit
+                        k = min(region.w / (2 * hx), region.h / (2 * hy))
+                        w, h, hx, hy = w * k, h * k, hx * k, hy * k
+                    cx = min(max(cx, region.x + hx), region.x + region.w - hx)
+                    cy = min(max(cy, region.y + hy), region.y + region.h - hy)
+                    cells.append(Cell(Rect(cx - w / 2, cy - h / 2, w, h), p, angle))
+            if not tidy:
+                rng.shuffle(cells)  # random stacking order
+            label = KIND_LABELS[kind] + (f" {name}" if name else "")
+            out.append(Layout(kind, cells, label=label, frame="polaroid" if polaroid else "plain"))
+    return out
+
+
+# ---------------------------------------------------------------- shape collage
+
+
+def _contain(region: Rect, aspect: float, inset: float = 0.0) -> Rect:
+    r = region.inset(inset)
+    if r.w / r.h > aspect:
+        w, h = r.h * aspect, r.h
+    else:
+        w, h = r.w, r.w / aspect
+    return Rect(r.x + (r.w - w) / 2, r.y + (r.h - h) / 2, w, h)
+
+
+def _allocate(n: int, weights: list[float]) -> list[int]:
+    """At least one photo per span; the rest so that cells get similar areas."""
+    counts = [1] * len(weights)
+    for _ in range(n - len(weights)):
+        i = max(range(len(weights)), key=lambda j: weights[j] / (counts[j] + 1))
+        counts[i] += 1
+    return counts
+
+
+def shape_candidates(req: LayoutRequest, photos: list[int], area: Rect) -> list[Layout]:
+    """Rows of photos clipped to a shape: each row band is split at the shape's
+    outline into spans, and each span gets photos according to its size."""
+    spec = req.shape or ShapeSpec()
+    region = free_area(area, req.zones)
+    box = _contain(region, shape_aspect(spec), inset=2.0)
+    ppm = 2.0
+    mw, mh = max(1, math.ceil(box.w * ppm)), max(1, math.ceil(box.h * ppm))
+    mask = rasterize(rings_in_box(spec, box), (mw, mh), origin=(box.x, box.y), scale=ppm) > 0.5
+    n = len(photos)
+    fill = float(mask.mean()) or 1.0
+    mean_aspect = sum(req.aspects[p] for p in photos) / n
+    cell_area = fill * box.w * box.h / n
+    k0 = max(1, round(box.h / math.sqrt(cell_area / mean_aspect)))
+    min_span = max(3 * req.gap, 0.04 * box.w, 4.0)
+    out = []
+    for k in range(max(1, k0 - 2), k0 + 3):
+        band_h = (box.h - req.gap * (k - 1)) / k
+        if band_h < 4.0:
+            continue
+        spans = []  # (y, x0, x1)
+        for b in range(k):
+            y = box.y + b * (band_h + req.gap)
+            r0 = int((y - box.y) * ppm)
+            r1 = max(r0 + 1, int((y + band_h - box.y) * ppm))
+            cov = mask[r0:r1].mean(axis=0)
+            on = np.concatenate(([False], cov > 0.3, [False]))
+            edges = np.flatnonzero(on[1:] != on[:-1])
+            for c0, c1 in zip(edges[::2], edges[1::2]):
+                x0, x1 = box.x + c0 / ppm, box.x + c1 / ppm
+                if x1 - x0 >= min_span:
+                    spans.append((y, x0, x1))
+        if not spans or len(spans) > n:
+            continue
+        counts = _allocate(n, [(x1 - x0) for _, x0, x1 in spans])
+        rects: list[Rect] = []
+        ok = True
+        for (y, x0, x1), m in zip(spans, counts):
+            w = (x1 - x0 - req.gap * (m - 1)) / m
+            if w < 3.0:
+                ok = False
+                break
+            rects.extend(Rect(x0 + i * (w + req.gap), y, w, band_h) for i in range(m))
+        if not ok:
+            continue
+        cells = assign(photos, rects, req)
+        # cells mostly outside the outline show little of their photo
+        vis = []
+        for c in cells:
+            r = c.rect
+            sub = mask[
+                int((r.y - box.y) * ppm) : max(int((r.y - box.y) * ppm) + 1, int((r.y + r.h - box.y) * ppm)),
+                int((r.x - box.x) * ppm) : max(int((r.x - box.x) * ppm) + 1, int((r.x + r.w - box.x) * ppm)),
+            ]
+            vis.append(float(sub.mean()) if sub.size else 0.0)
+        penalty = float(4.0 * sum(max(0.0, 0.6 - v) for v in vis) / n)
+        out.append(Layout("shape", cells, label=spec.label, shape=spec, shape_box=box, penalty=penalty))
+    return out
+
+
 # ---------------------------------------------------------------- engine
 
 
@@ -464,18 +742,26 @@ def suggest(req: LayoutRequest, kind: str = "auto", seed: int = 0, count: int = 
     if not photos:
         return []
     area = req.area
-    if len(photos) == 1:
+    cands: list[Layout] = []
+    if kind == "scatter":
+        cands = free_candidates(req, photos, area, rng, polaroid=False)
+    elif kind == "polaroid":
+        cands = free_candidates(req, photos, area, rng, polaroid=True)
+    elif kind == "shape":
+        cands = shape_candidates(req, photos, area)
+    elif len(photos) == 1:
         cands = single_layout(req, photos, area)
     else:
-        cands = []
         if kind in ("auto", "grid"):
             cands += grid_candidates(req, photos, area)
         if kind in ("auto", "mosaic"):
             cands += mosaic_candidates(req, photos, area, rng)
         if kind in ("auto", "hero"):
             cands += hero_candidates(req, photos, area, rng)
+        if kind == "strip":
+            cands += strip_candidates(req, photos, area)
     for c in cands:
-        c.score = score_layout(c, req)
+        c.score = score_free(c, req) if c.kind in FREE_KINDS else score_layout(c, req)
     if seed:
         jitter = random.Random(seed * 7919 + 1)
         keyed = [(c.score * (1.0 + jitter.uniform(0.0, 0.35)), i) for i, c in enumerate(cands)]
@@ -492,12 +778,12 @@ def suggest(req: LayoutRequest, kind: str = "auto", seed: int = 0, count: int = 
             seen.add(sig)
             result.append(c)
 
-    if kind == "auto":  # best of every kind first, so the suggestions differ visibly
-        best_per_kind: dict[str, Layout] = {}
-        for c in ordered:
-            best_per_kind.setdefault(c.kind, c)
-        for c in sorted(best_per_kind.values(), key=lambda c: ordered.index(c)):
-            take(c)
+    # best of every kind/variant first, so the suggestions differ visibly
+    best_per_label: dict[str, Layout] = {}
+    for c in ordered:
+        best_per_label.setdefault(c.label if kind != "auto" else c.kind, c)
+    for c in sorted(best_per_label.values(), key=lambda c: ordered.index(c)):
+        take(c)
     for c in ordered:
         if len(result) >= count:
             break

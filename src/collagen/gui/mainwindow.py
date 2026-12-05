@@ -5,8 +5,20 @@ from __future__ import annotations
 from copy import deepcopy
 from pathlib import Path
 
-from PySide6.QtCore import QFileSystemWatcher, QSettings, QSize, Qt, QTimer
-from PySide6.QtGui import QAction, QColor, QIcon, QKeySequence, QPainter, QPixmap, QUndoCommand, QUndoStack
+from PySide6.QtCore import QFileSystemWatcher, QPointF, QRectF, QSettings, QSize, Qt, QTimer
+from PySide6.QtGui import (
+    QAction,
+    QColor,
+    QIcon,
+    QKeySequence,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QPixmap,
+    QPolygonF,
+    QUndoCommand,
+    QUndoStack,
+)
 from PySide6.QtWidgets import (
     QCheckBox,
     QColorDialog,
@@ -18,6 +30,7 @@ from PySide6.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QListWidget,
     QListWidgetItem,
     QMainWindow,
@@ -33,7 +46,8 @@ from PySide6.QtWidgets import (
 
 from .. import __version__
 from ..core.analysis import AnalysisCache, assess, measure_many
-from ..core.layout import KIND_LABELS, Layout, suggest
+from ..core.layout import FREE_KINDS, KIND_LABELS, KINDS, POLAROID_SIDE, POLAROID_TOP, Layout, suggest
+from ..core.shapes import SHAPES, ShapeSpec, rings_in_box
 from ..core.photos import expand_paths, scan_folder
 from ..core.profiles import ProfileStore
 from ..core.project import FILE_SUFFIX, Project, read_infos
@@ -236,8 +250,19 @@ class MainWindow(QMainWindow):
         g_lay = QGroupBox("Layout")
         lf = QFormLayout(g_lay)
         self.kind_combo = QComboBox()
-        for key in ("auto", "grid", "mosaic", "hero"):
+        for key in ("auto",) + KINDS:
             self.kind_combo.addItem(KIND_LABELS[key], key)
+        self.kind_combo.insertSeparator(4)
+        self.shape_combo = QComboBox()
+        for key, label in SHAPES.items():
+            self.shape_combo.addItem(label, key)
+        self.shape_text = QLineEdit()
+        self.shape_text.setPlaceholderText("z. B. 2027 oder einen Namen")
+        self.shape_text.setMaxLength(12)
+        self.angle_spin = QSpinBox()
+        self.angle_spin.setRange(0, 30)
+        self.angle_spin.setSuffix("°")
+        self.angle_spin.setKeyboardTracking(False)
         self.columns_spin = QSpinBox()
         self.columns_spin.setRange(0, 12)
         self.columns_spin.setSpecialValueText("automatisch")
@@ -256,6 +281,12 @@ class MainWindow(QMainWindow):
         lf.addRow("Art", self.kind_combo)
         self.columns_label = QLabel("Spalten")
         lf.addRow(self.columns_label, self.columns_spin)
+        self.shape_label = QLabel("Form")
+        lf.addRow(self.shape_label, self.shape_combo)
+        self.shape_text_label = QLabel("Text")
+        lf.addRow(self.shape_text_label, self.shape_text)
+        self.angle_label = QLabel("Drehung bis")
+        lf.addRow(self.angle_label, self.angle_spin)
         lf.addRow(self.keep_order)
         lf.addRow(self.shuffle_btn)
         lf.addRow(QLabel("Vorschläge:"))
@@ -270,6 +301,7 @@ class MainWindow(QMainWindow):
         self.border = mm_spin(30, 0.5)
         self.border_color = color_button("#ffffff")
         self.radius = mm_spin(50)
+        self.shadow = QCheckBox("Schatten")
         brow = QHBoxLayout()
         brow.addWidget(self.border)
         brow.addWidget(self.border_color)
@@ -292,6 +324,7 @@ class MainWindow(QMainWindow):
         sf.addRow("Außenrand", self.margin)
         sf.addRow("Rahmen", brow)
         sf.addRow("Eckenradius", self.radius)
+        sf.addRow(self.shadow)
         sf.addRow("Hintergrund", self.bg_kind)
         self.bg_colors_label = QLabel("Farben")
         sf.addRow(self.bg_colors_label, crow)
@@ -415,6 +448,10 @@ class MainWindow(QMainWindow):
         self.profile_btn.clicked.connect(self.manage_profiles)
         self.kind_combo.activated.connect(self._on_kind)
         self.columns_spin.valueChanged.connect(self._on_columns)
+        self.shape_combo.activated.connect(self._on_shape)
+        self.shape_text.editingFinished.connect(self._on_shape)
+        self.angle_spin.valueChanged.connect(self._on_angle)
+        self.shadow.toggled.connect(lambda v: self._style_change("Schatten", "shadow", v, -1))
         self.keep_order.toggled.connect(self._on_keep_order)
         self.order_combo.activated.connect(self._on_order)
         self.collapse_series.toggled.connect(self.pool.set_collapse)
@@ -543,7 +580,33 @@ class MainWindow(QMainWindow):
     def _on_kind(self, _index: int) -> None:
         kind = self.kind_combo.currentData()
         self._update_kind_widgets()
-        self.change("Layout-Art", lambda: (setattr(self.project, "layout_kind", kind), self._set_seed(0)), relayout=True)
+
+        def fn():
+            self.project.layout_kind = kind
+            self._set_seed(0)
+            if kind in FREE_KINDS:  # loose photos look flat without a shadow
+                self.project.style.shadow = True
+
+        self.change("Layout-Art", fn, relayout=True)
+        self._sync_controls()
+
+    def _on_shape(self, *_):
+        spec = ShapeSpec(self.shape_combo.currentData(), self.shape_text.text().strip() or "2027")
+        self._update_kind_widgets()
+        if spec == self.project.shape_spec:
+            return
+
+        def fn():
+            self.project.shape_spec = spec
+            self.project.variant = 0
+
+        self.change("Form", fn, relayout=self.project.layout_kind == "shape")
+
+    def _on_angle(self, v: int) -> None:
+        if float(v) == self.project.max_angle:
+            return
+        self.change("Drehung", lambda: setattr(self.project, "max_angle", float(v)), MERGE_ANGLE + 100,
+                    relayout=self.project.layout_kind in FREE_KINDS)
 
     def _on_columns(self, _v: int) -> None:
         if self.project.layout_kind == "grid":
@@ -1162,6 +1225,7 @@ class MainWindow(QMainWindow):
         widgets = [
             self.kind_combo, self.keep_order, self.order_combo, self.gap, self.margin, self.border, self.radius,
             self.bg_kind, self.bg_angle, self.th_green, self.th_yellow, self.quality, self.columns_spin,
+            self.shape_combo, self.shape_text, self.angle_spin, self.shadow,
         ]
         for w in widgets:
             w.blockSignals(True)
@@ -1172,6 +1236,10 @@ class MainWindow(QMainWindow):
         self.margin.setValue(prj.style.margin_mm)
         self.border.setValue(prj.style.border_mm)
         self.radius.setValue(prj.style.radius_mm)
+        self.shadow.setChecked(prj.style.shadow)
+        self.shape_combo.setCurrentIndex(max(0, self.shape_combo.findData(prj.shape_spec.name)))
+        self.shape_text.setText(prj.shape_spec.text)
+        self.angle_spin.setValue(int(prj.max_angle))
         set_button_color(self.border_color, prj.style.border_color)
         bg = prj.style.background
         self.bg_kind.setCurrentIndex(max(0, self.bg_kind.findData(bg.kind)))
@@ -1189,9 +1257,19 @@ class MainWindow(QMainWindow):
         self.pool.set_photos(prj.photos, set(prj.active_photos()), prj.focus)
 
     def _update_kind_widgets(self) -> None:
-        grid = self.kind_combo.currentData() == "grid"
+        kind = self.kind_combo.currentData()
+        grid = kind == "grid"
         self.columns_spin.setVisible(grid)
         self.columns_label.setVisible(grid)
+        shape = kind == "shape"
+        self.shape_combo.setVisible(shape)
+        self.shape_label.setVisible(shape)
+        text = shape and self.shape_combo.currentData() == "text"
+        self.shape_text.setVisible(text)
+        self.shape_text_label.setVisible(text)
+        free = kind in FREE_KINDS
+        self.angle_spin.setVisible(free)
+        self.angle_label.setVisible(free)
 
     def _update_bg_widgets(self) -> None:
         kind = self.bg_kind.currentData()
@@ -1272,20 +1350,44 @@ class MainWindow(QMainWindow):
             pix.fill(QColor(0, 0, 0, 0))
             p = QPainter(pix)
             p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
             ox, oy = (size - cw * scale) / 2, (size - ch * scale) / 2
-            p.fillRect(int(ox), int(oy), round(cw * scale), round(ch * scale), QColor(prj.style.background.color))
+            p.fillRect(QRectF(ox, oy, cw * scale, ch * scale), QColor(prj.style.background.color))
+            p.translate(ox + b * scale, oy + b * scale)
+            p.scale(scale, scale)  # from here on: mm
+            if lay.shape is not None and lay.shape_box is not None:
+                clip = QPainterPath()
+                clip.setFillRule(Qt.FillRule.OddEvenFill)
+                for ring in rings_in_box(lay.shape, lay.shape_box):
+                    clip.addPolygon(QPolygonF([QPointF(float(x), float(y)) for x, y in ring]))
+                    clip.closeSubpath()
+                p.setClipPath(clip)
             for cell in lay.cells:
                 r = cell.rect
-                x, y = ox + (r.x + b) * scale, oy + (r.y + b) * scale
-                tw, th = max(1, round(r.w * scale)), max(1, round(r.h * scale))
-                path = self.suggestion_paths[cell.photo]
-                img = self.proxies.get(path)
+                p.save()
+                p.translate(r.x + r.w / 2, r.y + r.h / 2)
+                p.rotate(cell.angle)
+                rect = QRectF(-r.w / 2, -r.h / 2, r.w, r.h)
+                photo = rect
+                if lay.frame == "polaroid":
+                    p.fillRect(rect, QColor("#fbfaf6"))
+                    side, top = r.w * POLAROID_SIDE, r.w * POLAROID_TOP
+                    photo = QRectF(rect.x() + side, rect.y() + top, r.w - 2 * side, r.w - 2 * side)
+                img = self.proxies.get(self.suggestion_paths[cell.photo])
                 if img is not None:
-                    scaled = img.scaled(tw, th, Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation)
-                    sx, sy = (scaled.width() - tw) // 2, (scaled.height() - th) // 2
-                    p.drawImage(round(x), round(y), scaled, sx, sy, tw, th)
+                    tw, th = max(1, round(photo.width() * scale)), max(1, round(photo.height() * scale))
+                    scaled = img.scaled(tw, th, Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                                        Qt.TransformationMode.SmoothTransformation)
+                    sx, sy = (scaled.width() - tw) / 2, (scaled.height() - th) / 2
+                    p.drawImage(photo, scaled, QRectF(sx, sy, tw, th))
                 else:
-                    p.fillRect(round(x), round(y), tw, th, QColor("#aaaaaa"))
+                    p.fillRect(photo, QColor("#aaaaaa"))
+                if lay.frame == "polaroid" or lay.kind == "scatter":
+                    pen = QPen(QColor(0, 0, 0, 70), 0)
+                    p.setPen(pen)
+                    p.setBrush(Qt.BrushStyle.NoBrush)
+                    p.drawRect(rect)
+                p.restore()
             p.end()
             item = QListWidgetItem(QIcon(pix), lay.label)
             item.setToolTip(f"{lay.label} – Bewertung {lay.score:.2f} (kleiner ist besser)")

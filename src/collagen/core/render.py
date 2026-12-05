@@ -10,7 +10,8 @@ from typing import Callable
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 
-from .layout import Layout, Rect, Thresholds, cell_dpi, visible_pixels
+from .layout import Layout, Rect, Thresholds, cell_dpi, photo_area, visible_pixels
+from .shapes import rasterize, rings_in_box
 from .photos import SRGB_ICC_BYTES, PhotoInfo, load_image
 from .profiles import Profile
 from .units import mm_to_px_f
@@ -47,6 +48,7 @@ class Style:
     border_mm: float = 0.0
     border_color: str = "#ffffff"
     radius_mm: float = 0.0
+    shadow: bool = False
     background: Background = field(default_factory=Background)
 
     def to_dict(self) -> dict:
@@ -179,6 +181,37 @@ def _default_source(info: PhotoInfo, min_scale: float) -> tuple[Image.Image, flo
     return load_image(info.path, min_scale=min_scale)
 
 
+POLAROID_COLOR = "#fbfaf6"
+SHADOW_OFFSET_MM = (0.7, 1.1)
+SHADOW_BLUR_MM = 1.6
+SHADOW_OPACITY = 0.38
+
+
+def _composite(layer: Image.Image, img: Image.Image, x: int, y: int) -> None:
+    """Alpha-composite ``img`` (RGBA) onto ``layer`` at (x, y), clipping at the edges."""
+    lw, lh = layer.size
+    x0, y0 = max(0, x), max(0, y)
+    x1, y1 = min(lw, x + img.width), min(lh, y + img.height)
+    if x1 <= x0 or y1 <= y0:
+        return
+    part = img.crop((x0 - x, y0 - y, x1 - x, y1 - y))
+    layer.alpha_composite(part, (x0, y0))
+
+
+def _shadow(alpha: Image.Image, blur_px: float) -> tuple[Image.Image, int]:
+    """Soft shadow (RGBA, black) from an alpha mask; returns the image and its padding."""
+    pad = int(blur_px * 2.5) + 2
+    a = Image.new("L", (alpha.width + 2 * pad, alpha.height + 2 * pad), 0)
+    a.paste(alpha, (pad, pad))
+    k = 4
+    small = a.resize((max(1, a.width // k), max(1, a.height // k)), Image.Resampling.BILINEAR)
+    small = small.filter(ImageFilter.GaussianBlur(max(0.5, blur_px / k)))
+    a = small.resize(a.size, Image.Resampling.BILINEAR).point(lambda v: int(v * SHADOW_OPACITY))
+    sh = Image.new("RGBA", a.size, (0, 0, 0, 0))
+    sh.putalpha(a)
+    return sh, pad
+
+
 def render(
     profile: Profile,
     layout: Layout,
@@ -192,14 +225,17 @@ def render(
     """Render the collage. ``scale`` < 1 gives a smaller preview.
 
     ``crops`` maps the cell index to its crop; ``source`` loads a photo at a given
-    minimum scale (defaults to loading the original).
+    minimum scale (defaults to loading the original). Cells are drawn in list
+    order, later ones on top.
     """
     style = style or Style()
     crops = crops or {}
     source = source or _default_source
     pm = PxMapper(profile, scale)
     px_per_mm = pm.length(1.0)
-    canvas = render_background(pm.size, style.background, photos, px_per_mm)
+    canvas = render_background(pm.size, style.background, photos, px_per_mm).convert("RGBA")
+    layer = Image.new("RGBA", pm.size, (0, 0, 0, 0))
+    polaroid = layout.frame == "polaroid"
 
     total = len(layout.cells)
     for idx, cell in enumerate(layout.cells):
@@ -208,31 +244,58 @@ def render(
         cw, ch = x1 - x0, y1 - y0
         if cw <= 0 or ch <= 0:
             continue
-        border = round(pm.length(style.border_mm))
-        radius = pm.length(style.radius_mm)
-        iw, ih = cw - 2 * border, ch - 2 * border
+        pa = photo_area(cell.rect, style.border_mm, layout.frame)
+        px0, py0, px1, py1 = pm.rect(pa)
+        iw, ih = px1 - px0, py1 - py0
         if iw <= 0 or ih <= 0:
             continue
+        ox, oy = px0 - x0, py0 - y0
 
         crop = crops.get(idx, Crop())
         bx0, by0, bx1, by1 = crop_box(info.width, info.height, iw / ih, crop)
         needed = iw / max(bx1 - bx0, 1e-6)
-        img, got = source(info, min(1.0, needed))
+        img, _ = source(info, min(1.0, needed))
         k = img.width / info.width  # actual scale of the loaded image
         box = (bx0 * k, by0 * k, bx1 * k, by1 * k)
-        tile = img.convert("RGB").resize((iw, ih), Image.Resampling.LANCZOS, box=box, reducing_gap=3.0)
+        photo = img.convert("RGB").resize((iw, ih), Image.Resampling.LANCZOS, box=box, reducing_gap=3.0)
         del img
 
-        if border > 0:
-            frame = Image.new("RGB", (cw, ch), hex_to_rgb(style.border_color))
+        radius = 0.0 if polaroid else pm.length(style.radius_mm)
+        if polaroid:
+            tile = Image.new("RGB", (cw, ch), hex_to_rgb(POLAROID_COLOR))
+            tile.paste(photo, (ox, oy))
+        elif style.border_mm > 0:
+            border = pm.length(style.border_mm)
+            tile = Image.new("RGB", (cw, ch), hex_to_rgb(style.border_color))
             inner_mask = _rounded_mask((iw, ih), max(0.0, radius - border)) if radius > border else None
-            frame.paste(tile, (border, border), inner_mask)
-            tile = frame
-        mask = _rounded_mask((cw, ch), radius) if radius > 0.5 else None
-        canvas.paste(tile, (x0, y0), mask)
+            tile.paste(photo, (ox, oy), inner_mask)
+        else:
+            tile = photo if (iw, ih) == (cw, ch) else photo.resize((cw, ch))
+        alpha = _rounded_mask((cw, ch), radius) if radius > 0.5 else Image.new("L", (cw, ch), 255)
+        rgba = tile.convert("RGBA")
+        rgba.putalpha(alpha)
+        if abs(cell.angle) > 0.01:
+            rgba = rgba.rotate(-cell.angle, resample=Image.Resampling.BICUBIC, expand=True)
+        cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+        dx, dy = round(cx - rgba.width / 2), round(cy - rgba.height / 2)
+        if style.shadow:
+            sh, pad = _shadow(rgba.getchannel("A"), pm.length(SHADOW_BLUR_MM))
+            _composite(
+                layer, sh, dx - pad + round(pm.length(SHADOW_OFFSET_MM[0])), dy - pad + round(pm.length(SHADOW_OFFSET_MM[1]))
+            )
+        _composite(layer, rgba, dx, dy)
         if progress:
             progress(idx + 1, total)
-    return canvas
+
+    if layout.shape is not None and layout.shape_box is not None:
+        rings = rings_in_box(layout.shape, layout.shape_box)
+        b = profile.bleed_mm
+        cov = rasterize(rings, pm.size, origin=(-b, -b), scale=px_per_mm, supersample=2)
+        mask = Image.fromarray((cov * 255 + 0.5).astype(np.uint8), "L")
+        a = np.asarray(layer.getchannel("A"), dtype=np.uint16) * np.asarray(mask, dtype=np.uint16) // 255
+        layer.putalpha(Image.fromarray(a.astype(np.uint8), "L"))
+    canvas.alpha_composite(layer)
+    return canvas.convert("RGB")
 
 
 @dataclass
@@ -277,7 +340,7 @@ def photo_reports(
     for idx, cell in enumerate(layout.cells):
         info = photos[cell.photo]
         crop = crops.get(idx, Crop())
-        dpi = cell_dpi(info.width, info.height, cell.rect, style.border_mm, crop.zoom)
+        dpi = cell_dpi(info.width, info.height, cell.rect, style.border_mm, crop.zoom, frame=layout.frame)
         out.append(PhotoReport(info.path, dpi, th.status(dpi)))
     return out
 

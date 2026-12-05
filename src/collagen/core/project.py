@@ -11,6 +11,7 @@ from .layout import Cell, Layout, LayoutRequest, Rect, Thresholds
 from .photos import PhotoInfo, read_info, scan_folder, sort_photos
 from .profiles import Profile, lidl_a3_portrait
 from .render import Crop, Style, content_area
+from .shapes import ShapeSpec
 
 FILE_VERSION = 1
 FILE_SUFFIX = ".collagen"
@@ -20,6 +21,7 @@ FILE_SUFFIX = ".collagen"
 class ProjectCell:
     rect: Rect
     path: Path
+    angle: float = 0.0
 
 
 @dataclass
@@ -33,6 +35,11 @@ class Project:
     crops: dict[Path, Crop] = field(default_factory=dict)
     layout_kind: str = "auto"
     layout_label: str = ""
+    frame: str = "plain"  # of the applied layout
+    shape: ShapeSpec | None = None  # of the applied layout
+    shape_box: Rect | None = None
+    shape_spec: ShapeSpec = field(default_factory=ShapeSpec)  # chosen for "Form"
+    max_angle: float = 10.0
     seed: int = 0
     variant: int = 0
     order: str = "date"
@@ -97,18 +104,30 @@ class Project:
             focus=focus_idx,
             thresholds=self.thresholds,
             keep_order=self.keep_order,
+            shape=self.shape_spec,
+            max_angle=self.max_angle,
         )
         return req, paths
 
     def apply_layout(self, layout: Layout, paths: list[Path]) -> None:
-        self.cells = [ProjectCell(c.rect, paths[c.photo]) for c in layout.cells]
+        self.cells = [ProjectCell(c.rect, paths[c.photo], c.angle) for c in layout.cells]
         self.layout_label = layout.label
+        self.frame = layout.frame
+        self.shape = layout.shape
+        self.shape_box = layout.shape_box
 
     def render_inputs(self, infos: dict[Path, PhotoInfo]) -> tuple[Layout, list[PhotoInfo], dict[int, Crop]]:
         """Translate the project into arguments for :func:`render.render`."""
         cells = [c for c in self.cells if c.path in infos]
         photos = [infos[c.path] for c in cells]
-        layout = Layout("custom", [Cell(c.rect, i) for i, c in enumerate(cells)], label=self.layout_label)
+        layout = Layout(
+            "custom",
+            [Cell(c.rect, i, c.angle) for i, c in enumerate(cells)],
+            label=self.layout_label,
+            frame=self.frame,
+            shape=self.shape,
+            shape_box=self.shape_box,
+        )
         crops = {i: self.crops[c.path] for i, c in enumerate(cells) if c.path in self.crops}
         return layout, photos, crops
 
@@ -173,7 +192,7 @@ class Project:
             "photos": [rel(p) for p in self.photos],
             "excluded": sorted(rel(p) for p in self.excluded),
             "focus": sorted(rel(p) for p in self.focus),
-            "cells": [{"rect": c.rect.to_list(), "photo": rel(c.path)} for c in self.cells],
+            "cells": [{"rect": c.rect.to_list(), "photo": rel(c.path), "angle": round(c.angle, 3)} for c in self.cells],
             "crops": {rel(p): [c.zoom, c.cx, c.cy] for p, c in self.crops.items()},
             "layout": {
                 "kind": self.layout_kind,
@@ -182,6 +201,11 @@ class Project:
                 "variant": self.variant,
                 "order": self.order,
                 "keep_order": self.keep_order,
+                "frame": self.frame,
+                "shape": self.shape.to_dict() if self.shape else None,
+                "shape_box": self.shape_box.to_list() if self.shape_box else None,
+                "shape_spec": self.shape_spec.to_dict(),
+                "max_angle": self.max_angle,
             },
             "watch_folder": rel(self.watch_folder) if self.watch_folder else None,
             "thresholds": {"green": self.thresholds.green, "yellow": self.thresholds.yellow},
@@ -204,7 +228,10 @@ class Project:
             photos=[ab(s) for s in d.get("photos", [])],
             excluded={ab(s) for s in d.get("excluded", [])},
             focus={ab(s) for s in d.get("focus", [])},
-            cells=[ProjectCell(Rect.from_list(c["rect"]), ab(c["photo"])) for c in d.get("cells", [])],
+            cells=[
+                ProjectCell(Rect.from_list(c["rect"]), ab(c["photo"]), float(c.get("angle", 0.0)))
+                for c in d.get("cells", [])
+            ],
             crops={ab(k): Crop(*v) for k, v in d.get("crops", {}).items()},
             layout_kind=lay.get("kind", "auto"),
             layout_label=lay.get("label", ""),
@@ -212,6 +239,11 @@ class Project:
             variant=int(lay.get("variant", 0)),
             order=lay.get("order", "date"),
             keep_order=bool(lay.get("keep_order", False)),
+            frame=lay.get("frame", "plain"),
+            shape=ShapeSpec.from_dict(lay.get("shape")),
+            shape_box=Rect.from_list(lay["shape_box"]) if lay.get("shape_box") else None,
+            shape_spec=ShapeSpec.from_dict(lay.get("shape_spec")) or ShapeSpec(),
+            max_angle=float(lay.get("max_angle", 10.0)),
             watch_folder=ab(d["watch_folder"]) if d.get("watch_folder") else None,
             thresholds=Thresholds(float(th.get("green", 200)), float(th.get("yellow", 120))),
             quality=int(d.get("export", {}).get("quality", 95)),
