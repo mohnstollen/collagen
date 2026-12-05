@@ -46,12 +46,20 @@ class Project:
         return [p for p in self.photos if p not in self.excluded]
 
     def add_photos(
-        self, paths: list[Path], infos: dict[Path, PhotoInfo], scores: dict[Path, float] | None = None
+        self,
+        paths: list[Path],
+        infos: dict[Path, PhotoInfo],
+        scores: dict[Path, float] | None = None,
+        use: bool = True,
     ) -> list[Path]:
-        """Add new photos to the pool (keeping the chosen order); returns those added."""
+        """Add new photos to the pool (keeping the chosen order); returns those added.
+
+        With ``use=False`` they only appear in the pool, not in the collage."""
         known = set(self.photos)
         added = [Path(p) for p in paths if Path(p) not in known]
         self.photos.extend(added)
+        if not use:
+            self.excluded.update(added)
         self.resort(infos, scores)
         return added
 

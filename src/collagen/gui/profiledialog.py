@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
 
 from ..core.profiles import Profile, ProfileStore, Zone, load_profile, save_profile
 from ..core.units import mm_to_px, px_to_mm
+from .theme import warn_color
 
 QUICK_RATIOS = [
     ("1:1", 1, 1),
@@ -143,7 +144,7 @@ class ProfileDialog(QDialog):
         zl.addLayout(zb)
 
         self.readonly_note = QLabel("Vorbelegtes Profil – zum Ändern bitte duplizieren.")
-        self.readonly_note.setStyleSheet("color: #a15c00;")
+        self.readonly_note.setStyleSheet(f"color: {warn_color()};")
         right = QVBoxLayout()
         right.addWidget(self.readonly_note)
         right.addLayout(form)

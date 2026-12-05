@@ -109,6 +109,7 @@ class CellItem(QGraphicsItem):
         self._press: QPointF | None = None
         self._press_crop: Crop | None = None
         self._drag_mode = False
+        self._hover = False
         self.setAcceptHoverEvents(True)
         self.setCursor(Qt.CursorShape.OpenHandCursor)
 
@@ -137,6 +138,14 @@ class CellItem(QGraphicsItem):
         p = QPainterPath()
         p.addRect(self.rect())
         return p
+
+    def remove_button(self) -> tuple[QPointF, float]:
+        """Centre and radius (mm) of the "remove" button, constant size on screen."""
+        scale = self.view.transform().m11() or 1.0
+        r = 13.0 / scale
+        inner = qrect(self.inner())
+        r = min(r, inner.width() / 4, inner.height() / 4)
+        return QPointF(inner.left() + r + 4.0 / scale, inner.top() + r + 4.0 / scale), r
 
     def dpi(self) -> float:
         info = self.info
@@ -193,6 +202,21 @@ class CellItem(QGraphicsItem):
             f.setPointSizeF(3.2)
             painter.setFont(f)
             painter.drawText(star, Qt.AlignmentFlag.AlignCenter, "★")
+        if self._hover and self.view.drag_target < 0:
+            c, r = self.remove_button()
+            painter.setPen(QPen(QColor("white"), r * 0.12))
+            painter.setBrush(QColor(20, 20, 20, 190))
+            painter.drawEllipse(c, r, r)
+            d = r * 0.42
+            painter.setPen(QPen(QColor("white"), r * 0.18, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            painter.drawLine(c + QPointF(-d, -d), c + QPointF(d, d))
+            painter.drawLine(c + QPointF(-d, d), c + QPointF(d, -d))
+        if self.view.drag_target == self.index:
+            pen = QPen(QColor("#2e9d4f"), 4)
+            pen.setCosmetic(True)
+            painter.setPen(pen)
+            painter.setBrush(QColor(46, 157, 79, 60))
+            painter.drawRect(outer)
         if self.view.selected == self.index:
             pen = QPen(QColor("#1f6feb"), 2)
             pen.setCosmetic(True)
@@ -210,13 +234,29 @@ class CellItem(QGraphicsItem):
                 f"{info.path.name}\n{info.width} × {info.height} px\n"
                 f"effektiv {dpi:.0f} dpi ({status})\n"
                 "Ziehen: Ausschnitt verschieben · Mausrad: zoomen\n"
-                "Strg+Ziehen: mit anderem Feld tauschen · Doppelklick: zurücksetzen"
+                "Strg+Ziehen: mit anderem Feld tauschen oder zurück in den Fotopool\n"
+                "Doppelklick: Ausschnitt zurücksetzen · ×: aus der Collage nehmen"
             )
+        self._hover = True
+        self.update()
         super().hoverEnterEvent(event)
+
+    def hoverLeaveEvent(self, event) -> None:
+        self._hover = False
+        self.update()
+        super().hoverLeaveEvent(event)
+
+    def _on_remove_button(self, pos: QPointF) -> bool:
+        c, r = self.remove_button()
+        return (pos - c).manhattanLength() <= r * 1.3
 
     def mousePressEvent(self, event) -> None:
         if event.button() != Qt.MouseButton.LeftButton:
             event.ignore()
+            return
+        if self._hover and self._on_remove_button(event.scenePos()):
+            self.view.removeRequested.emit(self.index)
+            event.accept()
             return
         self.view.select(self.index)
         self._press = event.scenePos()
@@ -256,6 +296,8 @@ class CellItem(QGraphicsItem):
         self.setCursor(Qt.CursorShape.OpenHandCursor)
 
     def mouseDoubleClickEvent(self, event) -> None:
+        if self._on_remove_button(event.scenePos()):
+            return
         self.view.crop_edited(self.index, Crop(), final=True, before=self.crop())
 
     def wheelEvent(self, event) -> None:
@@ -350,6 +392,22 @@ class OverlayItem(QGraphicsItem):
                 else:
                     painter.drawRect(r)
             painter.restore()
+        if not prj.cells and prj.photos:
+            painter.setPen(QColor("#5f6368"))
+            f = QFont()
+            f.setPointSizeF(min(canvas.width(), canvas.height()) / 28)
+            painter.setFont(f)
+            painter.drawText(
+                canvas.adjusted(20, 20, -20, -20),
+                Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap,
+                "Fotos aus dem Fotopool hierher ziehen\n(mehrere markieren geht auch)",
+            )
+        if self.view.drag_add:
+            pen = QPen(QColor("#2e9d4f"), 4, Qt.PenStyle.DashLine)
+            pen.setCosmetic(True)
+            painter.setPen(pen)
+            painter.setBrush(QColor(46, 157, 79, 35))
+            painter.drawRect(canvas)
         # outline of the whole sheet
         pen = QPen(QColor(0, 0, 0, 90), 1)
         pen.setCosmetic(True)
@@ -362,8 +420,10 @@ class CanvasView(QGraphicsView):
     cellSelected = Signal(int)
     cropChanged = Signal(int, object, bool, object, bool)  # index, crop, final, before, merge
     swapRequested = Signal(int, int)
-    photoDropped = Signal(int, object)  # cell index, path
-    filesDropped = Signal(list, int)  # paths, cell index (-1 = none)
+    photosDropped = Signal(list, int, bool)  # paths from the pool, cell index, replace
+    filesDropped = Signal(list, int, bool)  # paths from the file manager, cell index, replace
+    removeRequested = Signal(int)  # cell index
+    dragHint = Signal(str)
     cellMenuRequested = Signal(int, object)
 
     def __init__(self, proxies: "ProxyCache", parent=None):
@@ -375,6 +435,8 @@ class CanvasView(QGraphicsView):
         self.show_guides = True
         self.show_zones = True
         self.show_ampel = True
+        self.drag_target = -1  # cell highlighted for "replace"
+        self.drag_add = False  # whole sheet highlighted for "add"
         self._scene = QGraphicsScene(self)
         # few items whose geometry follows the project: no BSP index to keep in sync
         self._scene.setItemIndexMethod(QGraphicsScene.ItemIndexMethod.NoIndex)
@@ -465,40 +527,65 @@ class CanvasView(QGraphicsView):
                 return item.index
         return -1
 
+    def _set_drag_state(self, target: int, add: bool, hint: str) -> None:
+        if (target, add) != (self.drag_target, self.drag_add):
+            self.drag_target, self.drag_add = target, add
+            self.viewport().update()
+            self.dragHint.emit(hint)
+
+    def _replace_mode(self, event) -> bool:
+        return bool(event.modifiers() & Qt.KeyboardModifier.ControlModifier)
+
     def dragEnterEvent(self, event) -> None:
         md = event.mimeData()
         if md.hasFormat(MIME_CELL) or md.hasFormat(MIME_PHOTO) or md.hasUrls():
             event.acceptProposedAction()
+            self.dragMoveEvent(event)
         else:
             event.ignore()
 
     def dragMoveEvent(self, event) -> None:
         md = event.mimeData()
-        pos = event.position().toPoint()
-        if md.hasFormat(MIME_CELL) or md.hasFormat(MIME_PHOTO):
-            if self._cell_at(pos) >= 0:
-                event.acceptProposedAction()
+        cell = self._cell_at(event.position().toPoint())
+        if md.hasFormat(MIME_CELL):
+            src = int(bytes(md.data(MIME_CELL)).decode())
+            if cell >= 0 and cell != src:
+                self._set_drag_state(cell, False, "Loslassen: Fotos tauschen")
             else:
-                event.ignore()
-        elif md.hasUrls():
+                self._set_drag_state(-1, False, "Auf ein anderes Foto ziehen zum Tauschen, auf den Fotopool zum Entfernen")
             event.acceptProposedAction()
+            return
+        if md.hasFormat(MIME_PHOTO) or md.hasUrls():
+            if self._replace_mode(event) and cell >= 0:
+                self._set_drag_state(cell, False, "Loslassen: Foto ersetzen")
+            else:
+                self._set_drag_state(-1, True, "Loslassen: zur Collage hinzufügen · mit Strg auf ein Foto: ersetzen")
+            event.acceptProposedAction()
+            return
+        event.ignore()
+
+    def dragLeaveEvent(self, event) -> None:
+        self._set_drag_state(-1, False, "")
+        super().dragLeaveEvent(event)
 
     def dropEvent(self, event) -> None:
         md = event.mimeData()
         target = self._cell_at(event.position().toPoint())
+        replace = self._replace_mode(event) and target >= 0
+        self._set_drag_state(-1, False, "")
         if md.hasFormat(MIME_CELL):
             src = int(bytes(md.data(MIME_CELL)).decode())
             if target >= 0 and target != src:
                 self.swapRequested.emit(src, target)
             event.acceptProposedAction()
         elif md.hasFormat(MIME_PHOTO):
-            path = Path(bytes(md.data(MIME_PHOTO)).decode())
-            if target >= 0:
-                self.photoDropped.emit(target, path)
+            paths = [Path(line) for line in bytes(md.data(MIME_PHOTO)).decode().splitlines() if line]
+            if paths:
+                self.photosDropped.emit(paths, target, replace)
             event.acceptProposedAction()
         elif md.hasUrls():
             paths = [Path(u.toLocalFile()) for u in md.urls() if u.isLocalFile()]
             paths = [p for p in paths if p.is_dir() or is_supported(p)]
             if paths:
-                self.filesDropped.emit(paths, target)
+                self.filesDropped.emit(paths, target, replace)
             event.acceptProposedAction()

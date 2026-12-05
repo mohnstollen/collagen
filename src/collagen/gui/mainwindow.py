@@ -15,7 +15,6 @@ from PySide6.QtWidgets import (
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
-    QFrame,
     QGroupBox,
     QHBoxLayout,
     QLabel,
@@ -42,6 +41,7 @@ from ..core.render import Crop, export
 from .canvas import STATUS_COLORS, STATUS_LABELS, CanvasView
 from .pool import PhotoPool
 from .profiledialog import ProfileDialog
+from .theme import muted_style, warn_color
 from .proxies import ProxyCache
 from .workers import run_async
 
@@ -130,7 +130,6 @@ class MainWindow(QMainWindow):
         self._watcher.directoryChanged.connect(lambda _p: self._watch_timer.start())
         self._watch_timer = QTimer(self, singleShot=True, interval=800)
         self._watch_timer.timeout.connect(self._check_folder)
-        self._pending_folder_change: tuple[list[Path], list[Path]] | None = None
         self._thumb_timer = QTimer(self, singleShot=True, interval=300)
         self._thumb_timer.timeout.connect(self._refresh_suggestion_thumbs)
 
@@ -142,6 +141,7 @@ class MainWindow(QMainWindow):
         self._build_ui()
         self._build_menus()
         self._connect()
+        self._apply_theme()
         self._sync_controls()
         self._refresh_all()
         geo = self.settings.value("geometry")
@@ -153,19 +153,7 @@ class MainWindow(QMainWindow):
 
     # ================================================================ UI
     def _build_ui(self) -> None:
-        # centre: banner + canvas
-        self.banner = QFrame()
-        self.banner.setStyleSheet("QFrame { background: #fff4c2; border-bottom: 1px solid #d9c46a; }")
-        bl = QHBoxLayout(self.banner)
-        bl.setContentsMargins(10, 4, 10, 4)
-        self.banner_label = QLabel()
-        self.banner_apply = QPushButton("Collage aktualisieren")
-        self.banner_ignore = QPushButton("Ignorieren")
-        bl.addWidget(self.banner_label, 1)
-        bl.addWidget(self.banner_apply)
-        bl.addWidget(self.banner_ignore)
-        self.banner.hide()
-
+        # centre: canvas
         self.empty_hint = QLabel(
             "<h2>Fotos hierher ziehen</h2>"
             "<p>Ordner oder Fotos aus dem Dateimanager ins Fenster ziehen,<br>"
@@ -178,7 +166,6 @@ class MainWindow(QMainWindow):
         cl = QVBoxLayout(centre)
         cl.setContentsMargins(0, 0, 0, 0)
         cl.setSpacing(0)
-        cl.addWidget(self.banner)
         cl.addWidget(self.canvas, 1)
         self.setCentralWidget(centre)
         self.empty_hint.setParent(self.canvas)
@@ -202,10 +189,18 @@ class MainWindow(QMainWindow):
         pl.addLayout(orow)
         pl.addWidget(self.collapse_series)
         pl.addWidget(self.pool, 1)
-        hint = QLabel("Doppelklick: verwenden / nicht verwenden · Ziehen auf ein Feld: ersetzen")
-        hint.setWordWrap(True)
-        hint.setStyleSheet("color: #666; font-size: 9pt;")
-        pl.addWidget(hint)
+        brow = QHBoxLayout()
+        self.add_all_btn = QPushButton("Alle in die Collage")
+        self.clear_btn = QPushButton("Collage leeren")
+        brow.addWidget(self.add_all_btn)
+        brow.addWidget(self.clear_btn)
+        pl.addLayout(brow)
+        self.pool_hint = QLabel(
+            "Fotos auf die Collage ziehen: hinzufügen · mit Strg auf ein Foto: ersetzen · "
+            "Doppelklick: in die Collage / heraus"
+        )
+        self.pool_hint.setWordWrap(True)
+        pl.addWidget(self.pool_hint)
         dock_l = QDockWidget("Fotopool", self)
         dock_l.setObjectName("pool")
         dock_l.setWidget(pool_box)
@@ -222,7 +217,7 @@ class MainWindow(QMainWindow):
         self.profile_combo = QComboBox()
         self.profile_btn = QPushButton("Profile verwalten …")
         self.profile_info = QLabel()
-        self.profile_info.setStyleSheet("color: #555;")
+
         self.chk_guides = QCheckBox("Hilfslinien")
         self.chk_zones = QCheckBox("Sperrzonen")
         self.chk_ampel = QCheckBox("Ampel")
@@ -257,7 +252,7 @@ class MainWindow(QMainWindow):
         self.sugg_list.setResizeMode(QListWidget.ResizeMode.Adjust)
         self.sugg_list.setFixedHeight(240)
         self.layout_busy = QLabel("")
-        self.layout_busy.setStyleSheet("color: #666;")
+
         lf.addRow("Art", self.kind_combo)
         self.columns_label = QLabel("Spalten")
         lf.addRow(self.columns_label, self.columns_spin)
@@ -399,14 +394,17 @@ class MainWindow(QMainWindow):
         c = self.canvas
         c.cropChanged.connect(self._on_crop)
         c.swapRequested.connect(self._on_swap)
-        c.photoDropped.connect(self._on_photo_dropped)
+        c.photosDropped.connect(self._on_photos_dropped)
+        c.removeRequested.connect(self._remove_cell)
+        c.dragHint.connect(lambda text: self.statusBar().showMessage(text, 3000) if text else self.statusBar().clearMessage())
         c.filesDropped.connect(self._on_files_dropped)
         c.cellMenuRequested.connect(self._cell_menu)
         c.cellSelected.connect(lambda _i: self._update_ampel())
         self.pool.toggleUsed.connect(self._toggle_used)
         self.pool.toggleFocus.connect(self._toggle_focus)
         self.pool.removeRequested.connect(self._remove_photos)
-        self.pool.filesDropped.connect(lambda paths: self._on_files_dropped(paths, -1))
+        self.pool.filesDropped.connect(lambda paths: self._import(paths, use=False))
+        self.pool.removeFromCollage.connect(self._remove_cell)
         self.proxies.ready.connect(lambda _p: self._thumb_timer.start())
         self.proxies.failed.connect(lambda p, e: self.statusBar().showMessage(f"Kann {Path(p).name} nicht laden: {e}", 8000))
 
@@ -438,8 +436,8 @@ class MainWindow(QMainWindow):
         self.th_yellow.valueChanged.connect(lambda v: self._threshold_change("yellow", v))
         self.quality.valueChanged.connect(lambda v: self.change("JPEG-Qualität", lambda: setattr(self.project, "quality", v), MERGE_QUALITY))
         self.export_btn.clicked.connect(self.export_dialog)
-        self.banner_apply.clicked.connect(self._apply_folder_change)
-        self.banner_ignore.clicked.connect(self._ignore_folder_change)
+        self.add_all_btn.clicked.connect(lambda: self.add_to_collage(list(self.project.photos)))
+        self.clear_btn.clicked.connect(lambda: self.remove_from_collage(list(self.project.active_photos())))
 
     # ================================================================ state / undo
     def state(self) -> dict:
@@ -662,7 +660,8 @@ class MainWindow(QMainWindow):
         self._fill_profiles()
 
     # ================================================================ photos
-    def _import(self, paths: list[Path], as_folder: Path | None = None) -> None:
+    def _import(self, paths: list[Path], as_folder: Path | None = None, use: bool = False) -> None:
+        """Read photos into the pool. With ``use`` they also go into the collage."""
         files = expand_paths(paths, recursive=as_folder is None)
         if as_folder is not None:
             files = scan_folder(as_folder)
@@ -680,15 +679,20 @@ class MainWindow(QMainWindow):
         def fn():
             if as_folder is not None:
                 self.project.watch_folder = as_folder
-            self.project.add_photos(good, self.infos)
+            self.project.add_photos(good, self.infos, self._scores(), use=use)
+            if use:
+                self.project.excluded.difference_update(good)
 
-        self.change("Fotos hinzufügen", fn, relayout=True)
+        self.change("Fotos hinzufügen", fn, relayout=use)
         for p in good:
             self.proxies.request(p)
         self.analyze(good)
         self._watch(self.project.watch_folder)
         self.pool.set_photos(self.project.photos, set(self.project.active_photos()), self.project.focus)
-        msg = f"{len(good)} Fotos übernommen."
+        if use:
+            msg = f"{len(good)} Fotos in die Collage übernommen."
+        else:
+            msg = f"{len(good)} Fotos im Fotopool – zum Verwenden auf die Collage ziehen."
         if failed:
             msg += f" {len(failed)} Dateien konnten nicht gelesen werden: " + ", ".join(p.name for p in failed[:5])
         self.statusBar().showMessage(msg, 8000)
@@ -711,13 +715,15 @@ class MainWindow(QMainWindow):
             self, "Fotos hinzufügen", self._last_dir(), "Bilder (*.jpg *.jpeg *.png *.webp *.tif *.tiff *.heic *.heif)"
         )
         if files:
-            self._import([Path(f) for f in files])
+            self._import([Path(f) for f in files], use=False)
 
-    def _on_files_dropped(self, paths: list[Path], cell: int) -> None:
-        if not self.project.photos and len(paths) == 1 and paths[0].is_dir():
+    def _on_files_dropped(self, paths: list[Path], cell: int, replace: bool = False) -> None:
+        """Files from the file manager. A folder dropped into an empty project is
+        opened (pool only); files dropped onto the collage are used in it."""
+        if len(paths) == 1 and paths[0].is_dir() and not self.project.photos:
             self.open_folder(paths[0])
             return
-        if cell >= 0 and len(paths) == 1 and paths[0].is_file():
+        if replace and cell >= 0 and len(paths) == 1 and paths[0].is_file():
             path = paths[0]
             if path not in self.infos:
                 infos, failed = read_infos([path])
@@ -728,13 +734,27 @@ class MainWindow(QMainWindow):
             self.proxies.request(path)
 
             def fn():
-                self.project.add_photos([path], self.infos)
+                self.project.add_photos([path], self.infos, self._scores())
                 self.project.place_photo(cell, path)
 
             self.change("Foto in Feld einsetzen", fn)
             self.pool.set_photos(self.project.photos, set(self.project.active_photos()), self.project.focus)
             return
-        self._import(paths)
+        self._import(paths, use=True)
+
+    def add_to_collage(self, paths: list[Path]) -> None:
+        paths = [p for p in paths if p in self.project.excluded and p in self.infos]
+        if paths:
+            self.change("In die Collage", lambda: self.project.excluded.difference_update(paths), relayout=True)
+
+    def remove_from_collage(self, paths: list[Path]) -> None:
+        paths = [p for p in paths if p not in self.project.excluded]
+        if paths:
+            self.change("Aus der Collage nehmen", lambda: self.project.excluded.update(paths), relayout=True)
+
+    def _remove_cell(self, index: int) -> None:
+        if 0 <= index < len(self.project.cells):
+            self.remove_from_collage([self.project.cells[index].path])
 
     def _toggle_used(self, paths: list[Path]) -> None:
         def fn():
@@ -837,7 +857,7 @@ class MainWindow(QMainWindow):
                 parts.append(f"{flagged} auffällig")
             if groups:
                 parts.append(f"{len(groups)} Serie{'n' if len(groups) != 1 else ''}")
-            text += f"<br><span style='color:#a15c00'>{' · '.join(parts)}</span>"
+            text += f"<br><span style='color:{warn_color()}'>{' · '.join(parts)}</span>"
         self.pool_label.setText(text)
 
     # ================================================================ canvas interaction
@@ -863,10 +883,15 @@ class MainWindow(QMainWindow):
     def _on_swap(self, a: int, b: int) -> None:
         self.change("Fotos tauschen", lambda: self.project.swap_cells(a, b))
 
-    def _on_photo_dropped(self, cell: int, path: Path) -> None:
-        if path not in self.infos:
+    def _on_photos_dropped(self, paths: list[Path], cell: int, replace: bool) -> None:
+        """Photos dragged from the pool onto the collage."""
+        paths = [p for p in paths if p in self.infos]
+        if not paths:
             return
-        self.change("Foto ersetzen", lambda: self.project.place_photo(cell, path))
+        if replace and cell >= 0:
+            self.change("Foto ersetzen", lambda: self.project.place_photo(cell, paths[0]))
+        else:
+            self.add_to_collage(paths)
 
     def _cell_menu(self, index: int, pos) -> None:
         menu = QMenu(self)
@@ -899,7 +924,7 @@ class MainWindow(QMainWindow):
     def remove_selected_cell(self) -> None:
         path = self._selected_cell_path()
         if path is not None:
-            self.change("Foto aus der Collage nehmen", lambda: self.project.excluded.add(path), relayout=True)
+            self.remove_from_collage([path])
 
     def toggle_focus_selected(self) -> None:
         path = self._selected_cell_path()
@@ -915,6 +940,7 @@ class MainWindow(QMainWindow):
             self._watcher.addPath(str(folder))
 
     def _check_folder(self) -> None:
+        """New photos in the watched folder go into the pool; deleted ones disappear."""
         folder = self.project.watch_folder
         if folder is None or not folder.is_dir():
             return
@@ -923,42 +949,27 @@ class MainWindow(QMainWindow):
         new = sorted(p for p in current - known if p not in self._ignored_files)
         gone = sorted(p for p in known - current)
         if not new and not gone:
-            self.banner.hide()
             return
-        parts = []
-        if new:
-            parts.append(f"{len(new)} neue{'s' if len(new) == 1 else ''} Foto{'s' if len(new) != 1 else ''}")
-        if gone:
-            parts.append(f"{len(gone)} entfernt")
-        self.banner_label.setText(f"Ordner „{folder.name}“ hat sich geändert: {', '.join(parts)}.")
-        self._pending_folder_change = (new, gone)
-        self.banner.show()
-
-    def _apply_folder_change(self) -> None:
-        self.banner.hide()
-        if not self._pending_folder_change:
-            return
-        new, gone = self._pending_folder_change
-        self._pending_folder_change = None
         infos, _ = read_infos(new)
         self.infos.update(infos)
         new = [p for p in new if p in self.infos]
+        used_gone = [p for p in gone if p not in self.project.excluded]
 
         def fn():
             self.project.remove_photos(gone)
-            self.project.add_photos(new, self.infos)
+            self.project.add_photos(new, self.infos, self._scores(), use=False)
 
-        self.change("Ordner aktualisiert", fn, relayout=True)
+        self.change("Ordner aktualisiert", fn, relayout=bool(used_gone))
         for p in new:
             self.proxies.request(p)
         self.analyze(new)
         self.pool.set_photos(self.project.photos, set(self.project.active_photos()), self.project.focus)
-
-    def _ignore_folder_change(self) -> None:
-        self.banner.hide()
-        if self._pending_folder_change:
-            self._ignored_files.update(self._pending_folder_change[0])
-        self._pending_folder_change = None
+        parts = []
+        if new:
+            parts.append(f"{len(new)} neue{'s' if len(new) == 1 else ''} Foto{'s' if len(new) != 1 else ''} im Fotopool")
+        if gone:
+            parts.append(f"{len(gone)} gelöscht")
+        self.statusBar().showMessage(f"Ordner „{folder.name}“: {', '.join(parts)}.", 10000)
 
     # ================================================================ project files
     def _new_project_state(self) -> None:
@@ -971,7 +982,6 @@ class MainWindow(QMainWindow):
         self.ratings = {}
         self.pool.set_quality({})
         self._ignored_files.clear()
-        self.banner.hide()
         self._watch(None)
         self.undo.clear()
         self._sync_controls()
@@ -1191,6 +1201,19 @@ class MainWindow(QMainWindow):
         self.bg_colors_label.setVisible(kind in ("color", "gradient"))
         self.bg_image_btn.setVisible(kind == "image")
         self.bg_blur_btn.setVisible(kind == "blur")
+
+    def _apply_theme(self) -> None:
+        self.pool_hint.setStyleSheet(muted_style(9))
+        self.profile_info.setStyleSheet(muted_style())
+        self.layout_busy.setStyleSheet(muted_style())
+
+    def changeEvent(self, event) -> None:
+        from PySide6.QtCore import QEvent
+
+        if event.type() in (QEvent.Type.PaletteChange, QEvent.Type.ApplicationPaletteChange, QEvent.Type.StyleChange):
+            self._apply_theme()
+            self._update_pool_label()
+        super().changeEvent(event)
 
     def _refresh_all(self, rebuild: bool = True) -> None:
         prj = self.project

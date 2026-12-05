@@ -8,7 +8,8 @@ from PySide6.QtCore import QByteArray, QMimeData, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QDrag, QIcon, QImage, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QAbstractItemView, QListWidget, QListWidgetItem, QMenu
 
-from .canvas import MIME_PHOTO
+from .canvas import MIME_CELL, MIME_PHOTO
+from .theme import unused_overlay
 
 THUMB = 112
 GROUP_COLORS = [QColor(c) for c in ("#1f6feb", "#d6336c", "#2b8a3e", "#e8590c", "#7048e8", "#0c8599", "#a61e4d")]
@@ -20,6 +21,7 @@ class PhotoPool(QListWidget):
     toggleFocus = Signal(object)
     removeRequested = Signal(list)
     filesDropped = Signal(list)
+    removeFromCollage = Signal(int)  # cell index dragged back from the canvas
 
     def __init__(self, proxies, parent=None):
         super().__init__(parent)
@@ -97,7 +99,7 @@ class PhotoPool(QListWidget):
             x, y = (THUMB - scaled.width()) // 2, (THUMB - scaled.height()) // 2
             painter.drawImage(x, y, scaled)
             if not used:
-                painter.fillRect(x, y, scaled.width(), scaled.height(), QColor(255, 255, 255, 150))
+                painter.fillRect(x, y, scaled.width(), scaled.height(), unused_overlay())
         else:
             painter.fillRect(8, 8, THUMB - 16, THUMB - 16, QColor("#c8c8c8"))
         # badge: used = filled green tick, unused = empty circle
@@ -151,27 +153,33 @@ class PhotoPool(QListWidget):
         item = self.currentItem()
         if item is None:
             return
+        paths = self.selected_paths() or [item.data(ROLE_PATH)]
         drag = QDrag(self)
         mime = QMimeData()
-        mime.setData(MIME_PHOTO, QByteArray(str(item.data(ROLE_PATH)).encode()))
+        mime.setData(MIME_PHOTO, QByteArray("\n".join(str(p) for p in paths).encode()))
         drag.setMimeData(mime)
         drag.setPixmap(item.icon().pixmap(72, 72))
         drag.exec(Qt.DropAction.CopyAction)
 
     # drop from the file manager -----------------------------------
     def dragEnterEvent(self, event) -> None:
-        if event.mimeData().hasUrls():
+        if event.mimeData().hasUrls() or event.mimeData().hasFormat(MIME_CELL):
             event.acceptProposedAction()
         else:
             event.ignore()
 
     def dragMoveEvent(self, event) -> None:
-        if event.mimeData().hasUrls():
+        if event.mimeData().hasUrls() or event.mimeData().hasFormat(MIME_CELL):
             event.acceptProposedAction()
         else:
             event.ignore()
 
     def dropEvent(self, event) -> None:
+        md = event.mimeData()
+        if md.hasFormat(MIME_CELL):
+            self.removeFromCollage.emit(int(bytes(md.data(MIME_CELL)).decode()))
+            event.acceptProposedAction()
+            return
         paths = [Path(u.toLocalFile()) for u in event.mimeData().urls() if u.isLocalFile()]
         if paths:
             self.filesDropped.emit(paths)

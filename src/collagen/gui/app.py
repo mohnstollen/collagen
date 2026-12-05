@@ -35,5 +35,5 @@ def open_args(win: MainWindow, paths: list[Path]) -> None:
     elif len(paths) == 1 and paths[0].is_dir():
         win.open_folder(paths[0])
     else:
-        win._import(paths)
+        win._import(paths, use=True)  # e.g. photos chosen in gThumb ("Öffnen mit")
         win.undo.clear()

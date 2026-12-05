@@ -78,19 +78,26 @@ Ein Linux-taugliches Tool, das aus per Drag & Drop abgelegten Fotos automatisch 
 
 ### 3.1 Weg A: Eigene Auswahl (Ordner mit vorsortierten Fotos)
 
-Der Nutzer sucht die Fotos selbst aus, z. B. in **gThumb**, und kopiert die passenden in einen eigenen Ordner (etwa `~/Bilder/Collage_Januar/`). Diesen Ordner übergibt er an das Collagen-Tool. Das Tool trifft dann **keine eigene Auswahl**, sondern verwendet alle Fotos aus dem Ordner.
+Der Nutzer sucht die Fotos selbst aus, z. B. in **gThumb**, und kopiert die passenden in einen eigenen Ordner (etwa `~/Bilder/Collage_Januar/`). Diesen Ordner öffnet er im Collagen-Tool. Die Fotos landen zunächst **nur im Fotopool**; in die Collage kommen sie erst, wenn der Nutzer sie hineinzieht (Änderung nach dem ersten Praxistest, 05.12.2026).
 
-- **Übergabe des Ordners**
-  - Ordner per Drag & Drop ins Fenster ziehen oder über den Dateidialog öffnen
-  - Start über die Kommandozeile: `collagen ~/Bilder/Collage_Januar/` (auch einzelne Dateien als Argumente)
-  - Eintrag im Menü „Öffnen mit“ (`.desktop`-Datei mit passenden MIME-Typen). Damit geht auch der Weg ohne Kopieren: Fotos in gThumb markieren und direkt an das Tool übergeben
-- **Verhalten nach dem Import**
-  - Alle Fotos kommen sofort ins Layout; das Auto-Layout schlägt eine passende Anordnung für genau diese Anzahl vor
-  - Reihenfolge wählbar: nach Aufnahmedatum (EXIF), nach Dateiname oder nach Kopierreihenfolge (Änderungszeit)
-  - Bei sehr vielen Fotos (mehr als das Layout sinnvoll fasst, z. B. > 30) Hinweis mit der Wahl „alle verwenden“ oder „automatische Vorauswahl (3.2) zuschalten“
-- **Ordner beobachten:** Kopiert der Nutzer später weitere Fotos in den Ordner oder löscht welche, bemerkt das Tool das und bietet an, das Layout zu aktualisieren (bestehende manuelle Anpassungen bleiben erhalten)
-- **Qualitätsprüfung nur als Hinweis:** Auflösungs-Ampel (2.3) sowie optional Hinweise auf Unschärfe oder Dubletten werden angezeigt, aber kein Foto wird automatisch entfernt
-- **Kopien als Originale:** Das Projekt verweist auf die Dateien im Auswahlordner. Hinweis an den Nutzer: Kopieren ändert die Bilddaten nicht, die EXIF-Daten (Aufnahmedatum, Drehung, Farbprofil) bleiben erhalten
+- **Ordner öffnen**
+  - Ordner per Drag & Drop ins leere Fenster ziehen oder über den Dateidialog öffnen
+  - Start über die Kommandozeile: `collagen ~/Bilder/Collage_Januar/`
+  - Eintrag im Menü „Öffnen mit“ (`.desktop`-Datei mit passenden MIME-Typen). Einzelne in gThumb markierte Fotos, die so übergeben werden, kommen direkt in die Collage
+- **Fotos in die Collage bringen**
+  - Ein oder mehrere markierte Fotos aus dem Fotopool auf die Collage ziehen: werden hinzugefügt, das Auto-Layout ordnet neu an
+  - Mit **Strg** auf ein vorhandenes Foto ziehen: ersetzt dieses Foto
+  - Doppelklick im Fotopool: in die Collage bzw. wieder heraus
+  - Schaltfläche „Alle in die Collage“
+  - Fotos aus dem Dateimanager direkt auf die Collage ziehen: kommen in Pool und Collage
+- **Fotos aus der Collage entfernen** (sie bleiben im Fotopool)
+  - ×-Knopf, der beim Überfahren eines Fotos erscheint
+  - Foto mit Strg zurück in den Fotopool ziehen
+  - Entf-Taste oder Rechtsklick „Aus der Collage nehmen“, Doppelklick im Pool, „Collage leeren“
+- **Reihenfolge** im Pool wählbar: nach Aufnahmedatum (EXIF), Dateiname, Kopierreihenfolge (Änderungszeit) oder Qualität
+- **Ordner beobachten:** Neue Fotos im Ordner erscheinen automatisch im Fotopool (nicht in der Collage); gelöschte verschwinden, und die Collage wird neu angeordnet, falls sie verwendet waren
+- **Qualitätsprüfung nur als Hinweis:** Auflösungs-Ampel (2.3) sowie Hinweise auf Unschärfe oder Dubletten werden angezeigt, aber kein Foto wird automatisch entfernt
+- **Kopien als Originale:** Das Projekt verweist auf die Dateien im Auswahlordner. Kopieren ändert die Bilddaten nicht, die EXIF-Daten (Aufnahmedatum, Drehung, Farbprofil) bleiben erhalten
 
 ### 3.2 Weg B: Automatische Vorauswahl (z. B. 5–7 aus 100)
 
@@ -319,8 +326,8 @@ Entscheidung: vorerst unwichtig, da der Kalender-Editor des Anbieters selbst Tex
 | Bereich | Stand |
 |---|---|
 | Profile | Lidl A3 hoch vorbelegt (Endformat, Sperrzonen geschätzt), eigene Profile mit Eingabe in mm oder px, Seitenverhältnis-Sperre und Schnellwahl, Import/Export |
-| Import | Ordner (Weg A) per Drag & Drop, Dialog, Kommandozeile, „Öffnen mit“ (`install-desktop.sh`); JPEG, PNG, WebP, TIFF, HEIC; EXIF-Drehung und -Datum; ICC-Profile und Display P3 → sRGB |
-| Ordner beobachten | Hinweisleiste bei neuen/entfernten Fotos, Ausschnitte bleiben erhalten |
+| Import | Ordner (Weg A) füllt den Fotopool; Fotos per Drag & Drop in die Collage (Strg: ersetzen), ×-Knopf zum Entfernen; Ordner per Drag & Drop, Dialog, Kommandozeile, „Öffnen mit“ (`install-desktop.sh`); JPEG, PNG, WebP, TIFF, HEIC; EXIF-Drehung und -Datum; ICC-Profile und Display P3 → sRGB |
+| Ordner beobachten | neue Fotos erscheinen automatisch im Fotopool, gelöschte verschwinden; Ausschnitte bleiben erhalten |
 | Layouts | Raster (auch feste Spaltenzahl), Mosaik, Hauptbild; Vorschläge mit Vorschau, „Neu würfeln“ per Seed, Reihenfolge optional beibehalten; Sperrzonen, Auflösung und Hauptbild fließen in die Bewertung ein |
 | Bearbeitung | Zoomen/Verschieben im Feld, Tauschen (Strg+Ziehen), Ersetzen aus dem Pool oder Dateimanager, Hauptbild, Rückgängig/Wiederholen |
 | Gestaltung | Abstand, Außenrand, Rahmen (Breite, Farbe), Eckenradius, Hintergrund (Farbe, Verlauf, Bild, Unschärfe aus Foto) |
@@ -330,4 +337,4 @@ Entscheidung: vorerst unwichtig, da der Kalender-Editor des Anbieters selbst Tex
 | Vorauswahl Stufe 1 | Schärfe, Belichtung, Serien/Dubletten (pHash + Aufnahmezeit), Qualitätswert, Sortierung, „Serien zusammenfassen“, Sammelaktionen; Analyse im Hintergrund mit Cache |
 | CLI | `collagen.sh render ORDNER -o datei.jpg` |
 
-**Noch nicht umgesetzt (bewusst nach dem MVP):** Felder sperren und Rest neu verteilen, automatisches Speichern, Zoomstufe „100 % Druckgröße“ und Druckprobe, maximale Dateigröße beim Export, Hell/Dunkel-Umschalter, Schatten, alles aus Version 2 und „Später“.
+**Noch nicht umgesetzt (bewusst nach dem MVP):** Felder sperren und Rest neu verteilen, automatisches Speichern, Zoomstufe „100 % Druckgröße“ und Druckprobe, maximale Dateigröße beim Export, eigener Hell/Dunkel-Umschalter (die App folgt dem Desktop-Design), Schatten, alles aus Version 2 und „Später“.

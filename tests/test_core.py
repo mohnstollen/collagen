@@ -226,6 +226,16 @@ def test_project_roundtrip_and_relink(photo_dir, tmp_path):
     assert all(c.path.parent == moved for c in loaded.cells)
 
 
+def test_add_photos_to_pool_only(photo_dir):
+    from collagen.core.project import Project, read_infos
+
+    files = scan_folder(photo_dir)
+    infos, _ = read_infos(files)
+    prj = Project()
+    prj.add_photos(files, infos, use=False)
+    assert prj.active_photos() == [] and len(prj.photos) == 5
+
+
 def test_place_unused_photo_marks_old_as_unused(photo_dir):
     from collagen.core.project import Project, read_infos
 

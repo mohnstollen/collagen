@@ -54,12 +54,19 @@ def layout_ready(w):
     return lambda: bool(w.project.cells) and w.layout_busy.text() == "" and w._pending_cmd is None
 
 
+def open_and_fill(app, w, folder):
+    """Open a folder (photos land in the pool only), then put all into the collage."""
+    w.open_folder(folder)
+    assert w.project.cells == [] and len(w.project.excluded) == len(w.project.photos)
+    w.add_all_btn.click()
+    wait(app, layout_ready(w))
+
+
 def test_open_folder_and_interact(app, win, photo_dir, tmp_path):
     w = win
-    w.open_folder(photo_dir)
-    wait(app, layout_ready(w))
+    open_and_fill(app, w, photo_dir)
     assert len(w.project.cells) == 5
-    assert w.undo.count() == 0
+    assert w.undo.count() == 1
     wait(app, lambda: w.proxies.pending() == 0)
 
     # pan the crop of a cell with the mouse
@@ -130,8 +137,7 @@ def test_export_from_gui(app, win, photo_dir, tmp_path, monkeypatch):
     from PySide6.QtWidgets import QFileDialog, QMessageBox
 
     w = win
-    w.open_folder(photo_dir)
-    wait(app, layout_ready(w))
+    open_and_fill(app, w, photo_dir)
     out = tmp_path / "export.jpg"
     monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **k: (str(out), ""))
     shown = []
@@ -143,32 +149,47 @@ def test_export_from_gui(app, win, photo_dir, tmp_path, monkeypatch):
     assert "3608 × 3735" in shown[0]
 
 
-def test_folder_watch_banner(app, win, photo_dir):
+def test_folder_watch_updates_pool(app, win, photo_dir):
     from conftest import make_photo
 
     w = win
-    w.open_folder(photo_dir)
-    wait(app, layout_ready(w))
+    open_and_fill(app, w, photo_dir)
     make_photo(photo_dir / "f_neu.jpg", (2000, 1500))
     (photo_dir / "e_hoch.png").unlink()
     w._check_folder()
-    assert w.banner.isVisibleTo(w)
-    assert "1 neues Foto" in w.banner_label.text() and "1 entfernt" in w.banner_label.text()
-    w._apply_folder_change()
     wait(app, layout_ready(w))
     names = sorted(c.path.name for c in w.project.cells)
-    assert "f_neu.jpg" in names and "e_hoch.png" not in names
+    assert "e_hoch.png" not in names and "f_neu.jpg" not in names  # new photos go to the pool only
+    assert any(p.name == "f_neu.jpg" for p in w.project.photos)
+    assert "neues Foto im Fotopool" in w.statusBar().currentMessage()
+
+
+def test_drag_from_pool_adds_and_remove_button(app, win, photo_dir):
+    w = win
+    w.open_folder(photo_dir)
+    first, second = w.project.photos[0], w.project.photos[1]
+    w.canvas.photosDropped.emit([first, second], -1, False)
+    wait(app, layout_ready(w))
+    assert sorted(c.path for c in w.project.cells) == sorted([first, second])
+    w.canvas.photosDropped.emit([w.project.photos[2]], 0, False)  # onto a photo without Ctrl: add
+    wait(app, lambda: len(w.project.cells) == 3 and w._pending_cmd is None)
+    w.canvas.removeRequested.emit(0)
+    wait(app, lambda: len(w.project.cells) == 2 and w._pending_cmd is None)
+    w.pool.removeFromCollage.emit(0)  # dragged back to the pool
+    wait(app, lambda: len(w.project.cells) == 1 and w._pending_cmd is None)
+    w.clear_btn.click()
+    wait(app, lambda: w._pending_cmd is None)
+    assert w.project.cells == []
 
 
 def test_drop_photo_from_pool_replaces(app, win, photo_dir):
     w = win
-    w.open_folder(photo_dir)
-    wait(app, layout_ready(w))
+    open_and_fill(app, w, photo_dir)
     unused = w.project.photos[-1]
     w._toggle_used([unused])
     wait(app, layout_ready(w))
     old = w.project.cells[0].path
-    w._on_photo_dropped(0, unused)
+    w.canvas.photosDropped.emit([unused], 0, True)  # Ctrl held: replace
     assert w.project.cells[0].path == unused
     assert old in w.project.excluded
 
@@ -177,8 +198,7 @@ def test_profile_change_relayouts(app, win, photo_dir):
     from collagen.core.profiles import Profile
 
     w = win
-    w.open_folder(photo_dir)
-    wait(app, layout_ready(w))
+    open_and_fill(app, w, photo_dir)
     w.store.save(Profile("Quer 2:1", 400, 200))
     w._fill_profiles()
     w.profile_combo.setCurrentText("Quer 2:1")
@@ -209,8 +229,7 @@ def test_quality_hints_in_pool(app, win, tmp_path):
     _scene(1).crop((10, 10, 1590, 1190)).resize((1600, 1200)).save(d / "s1_kopie.jpg", quality=90)
     _scene(2).filter(ImageFilter.GaussianBlur(6)).save(d / "s2_unscharf.jpg", quality=90)
     w = win
-    w.open_folder(d)
-    wait(app, layout_ready(w))
+    open_and_fill(app, w, d)
     wait(app, lambda: len(w.ratings) == 6, timeout=60)
     by_name = {p.name: q for p, q in w.ratings.items()}
     assert by_name["s2_unscharf.jpg"].blurry

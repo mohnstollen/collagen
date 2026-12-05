@@ -44,16 +44,19 @@ git -C ~/collagen pull
 ### Weg A: Fotos selbst aussuchen (empfohlen)
 
 1. Fotos in **gThumb** ansehen und die passenden in einen Ordner kopieren, z. B. `~/Bilder/Collage_Januar/`.
-2. Den Ordner an Collagen übergeben – eine der Möglichkeiten:
+2. Den Ordner in Collagen öffnen – eine der Möglichkeiten:
    - Ordner aus dem Dateimanager ins Collagen-Fenster ziehen
    - **Datei → Ordner öffnen …** (Strg+O)
    - im Terminal: `~/collagen/collagen.sh ~/Bilder/Collage_Januar`
-3. Collagen verwendet **alle** Fotos aus dem Ordner und schlägt sofort ein Layout vor.
-4. Kommen später Fotos in den Ordner dazu (oder werden gelöscht), erscheint oben ein Hinweis
-   „Collage aktualisieren“. Zoom und Ausschnitte bleiben dabei erhalten.
+3. Die Fotos erscheinen im **Fotopool** (links). Ziehe die gewünschten Fotos auf die Collage –
+   einzeln oder mehrere markiert (Strg/Umschalt + Klick). Collagen ordnet sie automatisch an.
+   „Alle in die Collage“ übernimmt alle auf einmal.
+4. Ungeeignete Fotos nimmst du mit dem **×** (erscheint beim Überfahren eines Fotos) wieder heraus.
+   Sie bleiben im Fotopool.
+5. Kommen später Fotos in den Ordner dazu, erscheinen sie automatisch im Fotopool.
 
 Ohne Kopieren: Fotos in gThumb markieren → Rechtsklick → **Öffnen mit → Collagen**
-(nach `install-desktop.sh`).
+(nach `install-desktop.sh`). So übergebene Fotos kommen direkt in die Collage.
 
 ### Bedienung
 
@@ -63,8 +66,10 @@ Ohne Kopieren: Fotos in gThumb markieren → Rechtsklick → **Öffnen mit → C
 | Zoomen im Feld | Mausrad über dem Foto |
 | Ausschnitt zurücksetzen | Doppelklick auf das Foto (oder Taste `0`) |
 | Zwei Fotos tauschen | **Strg** gedrückt halten und Foto auf ein anderes Feld ziehen |
-| Foto ersetzen | Foto aus dem Fotopool (links) auf ein Feld ziehen |
-| Foto verwenden / nicht verwenden | Doppelklick im Fotopool |
+| Fotos hinzufügen | aus dem Fotopool auf die Collage ziehen (auch mehrere markierte) |
+| Foto ersetzen | mit **Strg** aus dem Fotopool auf ein Foto der Collage ziehen |
+| Foto aus der Collage nehmen | **×** auf dem Foto, Taste Entf, oder mit Strg zurück in den Fotopool ziehen |
+| In die Collage / heraus | Doppelklick im Fotopool |
 | Hauptbild (größtes Feld) | Rechtsklick → „Als Hauptbild markieren“ oder Taste `H` |
 | Andere Layout-Vorschläge | **Neu würfeln** (Taste `R`) oder Vorschlag rechts anklicken |
 | Rückgängig / Wiederholen | Strg+Z / Strg+Umschalt+Z |
