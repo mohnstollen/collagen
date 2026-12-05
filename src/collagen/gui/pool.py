@@ -34,7 +34,6 @@ class PhotoPool(QListWidget):
         self.setAcceptDrops(True)
         self.setDropIndicatorShown(False)
         self.setWordWrap(True)
-        self.setUniformItemSizes(True)
         self._items: dict[Path, QListWidgetItem] = {}
         self._state: dict[Path, tuple[bool, bool]] = {}
         self._quality: dict = {}
