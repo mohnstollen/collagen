@@ -15,17 +15,29 @@ from PySide6.QtGui import (
     QColor,
     QDrag,
     QFont,
+    QFontDatabase,
+    QFontMetricsF,
     QImage,
     QLinearGradient,
     QPainter,
     QPainterPath,
     QPen,
+    QTransform,
 )
 from PySide6.QtWidgets import QGraphicsItem, QGraphicsScene, QGraphicsView, QMenu
 
-from ..core.layout import Rect, cell_dpi, photo_area, visible_pixels
+from ..core.layout import CAPTION_INK, Rect, caption_area, cell_dpi, photo_area, visible_pixels
 from ..core.photos import is_supported
-from ..core.render import POLAROID_COLOR, SHADOW_OFFSET_MM, Crop, clamp_crop, crop_box, render_background
+from ..core.render import (
+    CAPTION_FONT,
+    POLAROID_COLOR,
+    SHADOW_OFFSET_MM,
+    Crop,
+    caption_size,
+    clamp_crop,
+    crop_box,
+    render_background,
+)
 from ..core.shapes import rings_in_box
 from .proxies import build_proxy, pil_to_qimage
 
@@ -36,6 +48,39 @@ if TYPE_CHECKING:
 
 MIME_CELL = "application/x-collagen-cell"
 MIME_PHOTO = "application/x-collagen-photo"
+
+_caption_family: str | None = None
+
+
+def caption_qfont() -> QFont:
+    """The handwriting font used for polaroid captions (also in the export)."""
+    global _caption_family
+    if _caption_family is None:
+        fid = QFontDatabase.addApplicationFont(str(CAPTION_FONT))
+        families = QFontDatabase.applicationFontFamilies(fid) if fid >= 0 else []
+        _caption_family = families[0] if families else ""
+    f = QFont(_caption_family) if _caption_family else QFont()
+    f.setPixelSize(100)
+    return f
+
+
+def paint_caption(painter: QPainter, text: str, area: QRectF) -> None:
+    """Draw ``text`` centred into ``area`` (scene units), sized like the export."""
+    font = caption_qfont()
+    fm = QFontMetricsF(font)
+    w100 = fm.horizontalAdvance(text)
+    if w100 <= 0 or area.width() <= 0 or area.height() <= 0:
+        return
+    k = caption_size(text, area.width(), area.height(), lambda s: w100 * s / 100) / 100
+    path = QPainterPath()
+    path.addText(0, 0, font, text)
+    painter.save()
+    painter.translate(area.center().x() - w100 * k / 2, area.center().y() + (fm.ascent() - fm.descent()) / 2 * k)
+    painter.scale(k, k)
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.fillPath(path, QColor(CAPTION_INK))
+    painter.restore()
+
 
 STATUS_COLORS = {"green": QColor("#2e9d4f"), "yellow": QColor("#e5b700"), "red": QColor("#d93636")}
 STATUS_LABELS = {"green": "grün", "yellow": "gelb", "red": "rot"}
@@ -188,6 +233,9 @@ class CellItem(QGraphicsItem):
                 painter.drawRoundedRect(outer.translated(dx, dy).adjusted(-grow, -grow, grow, grow), radius + grow, radius + grow)
         if polaroid:
             painter.fillRect(outer, QColor(POLAROID_COLOR))
+            text = prj.captions.get(self.cell.path, "").strip()
+            if text:
+                paint_caption(painter, text, qrect(caption_area(self.cell.rect)))
         elif style.border_mm > 0:
             path = QPainterPath()
             path.addRoundedRect(outer, radius, radius)
@@ -262,6 +310,7 @@ class CellItem(QGraphicsItem):
                 "Ziehen: Ausschnitt verschieben · Mausrad: zoomen\n"
                 "Strg+Ziehen: mit anderem Feld tauschen oder zurück in den Fotopool\n"
                 "Doppelklick: Ausschnitt zurücksetzen · ×: aus der Collage nehmen"
+                + ("\nDoppelklick auf den weißen Rand unten: beschriften" if self.view.project.frame == "polaroid" else "")
             )
         self._hover = True
         self.update()
@@ -323,6 +372,10 @@ class CellItem(QGraphicsItem):
 
     def mouseDoubleClickEvent(self, event) -> None:
         if self._on_remove_button(event.pos()):
+            return
+        inner = self.inner()
+        if self.view.project.frame == "polaroid" and event.pos().y() > inner.y + inner.h:
+            self.view.captionRequested.emit(self.index)
             return
         self.view.crop_edited(self.index, Crop(), final=True, before=self.crop())
 
@@ -451,6 +504,8 @@ class CanvasView(QGraphicsView):
     removeRequested = Signal(int)  # cell index
     dragHint = Signal(str)
     cellMenuRequested = Signal(int, object)
+    zoomChanged = Signal(str)
+    captionRequested = Signal(int)  # cell index
 
     def __init__(self, proxies: "ProxyCache", parent=None):
         super().__init__(parent)
@@ -465,6 +520,8 @@ class CanvasView(QGraphicsView):
         self.shape_path: QPainterPath | None = None
         self.drag_target = -1  # cell highlighted for "replace"
         self.drag_add = False  # whole sheet highlighted for "add"
+        self.zoom: float | None = None  # None = whole page, else 1.0 = print size on screen
+        self._pan: QPointF | None = None
         self._scene = QGraphicsScene(self)
         # few items whose geometry follows the project: no BSP index to keep in sync
         self._scene.setItemIndexMethod(QGraphicsScene.ItemIndexMethod.NoIndex)
@@ -535,7 +592,46 @@ class CanvasView(QGraphicsView):
         self.shape_path = path
 
     def fit(self) -> None:
-        self.fitInView(self._scene.sceneRect(), Qt.AspectRatioMode.KeepAspectRatio)
+        if self.zoom is None:
+            self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            self.fitInView(self._scene.sceneRect(), Qt.AspectRatioMode.KeepAspectRatio)
+        else:
+            self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+            self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+            s = self.zoom * self.screen_px_per_mm()
+            self.setTransform(QTransform.fromScale(s, s))
+        self.zoomChanged.emit(self.zoom_text())
+
+    def screen_px_per_mm(self) -> float:
+        """Screen pixels (logical) per millimetre, from the monitor's physical size."""
+        screen = self.screen()
+        if screen is None:
+            return 96 / 25.4
+        dpi = screen.physicalDotsPerInch() / max(screen.devicePixelRatio(), 1e-6)
+        if not 50 <= dpi <= 400:  # missing or implausible monitor data
+            dpi = screen.logicalDotsPerInch()
+        return dpi / 25.4
+
+    def zoom_percent(self) -> float:
+        return self.transform().m11() / self.screen_px_per_mm() * 100
+
+    def zoom_text(self) -> str:
+        return "ganze Seite" if self.zoom is None else f"{self.zoom_percent():.0f} %"
+
+    def set_zoom(self, zoom: float | None) -> None:
+        """``None`` shows the whole page; 1.0 shows the page in print size."""
+        if zoom is not None:
+            zoom = min(8.0, max(0.1, zoom))
+        anchor = self.mapToScene(self.viewport().rect().center())
+        self.zoom = zoom
+        self.fit()
+        if zoom is not None:
+            self.centerOn(anchor)
+
+    def zoom_by(self, factor: float) -> None:
+        current = self.zoom if self.zoom is not None else self.zoom_percent() / 100
+        self.set_zoom(current * factor)
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
@@ -554,15 +650,50 @@ class CanvasView(QGraphicsView):
 
     # ------------------------------------------------------------ mouse on empty area
     def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.MiddleButton:  # pan the zoomed view
+            self._pan = event.position()
+            self.viewport().setCursor(Qt.CursorShape.ClosedHandCursor)
+            event.accept()
+            return
         item = self.itemAt(event.position().toPoint())
         if not isinstance(item, CellItem):
             self.select(-1)
         super().mousePressEvent(event)
 
+    def mouseMoveEvent(self, event) -> None:
+        if self._pan is not None:
+            d = event.position() - self._pan
+            self._pan = event.position()
+            self.horizontalScrollBar().setValue(self.horizontalScrollBar().value() - round(d.x()))
+            self.verticalScrollBar().setValue(self.verticalScrollBar().value() - round(d.y()))
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:
+        if self._pan is not None and event.button() == Qt.MouseButton.MiddleButton:
+            self._pan = None
+            self.viewport().unsetCursor()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
     def wheelEvent(self, event) -> None:
+        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:  # zoom the view
+            steps = event.angleDelta().y() / 120
+            if steps:
+                self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
+                current = self.zoom if self.zoom is not None else self.zoom_percent() / 100
+                self.zoom = min(8.0, max(0.1, current * 1.2**steps))
+                self.fit()
+                self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorViewCenter)
+            event.accept()
+            return
         item = self.itemAt(event.position().toPoint())
         if isinstance(item, CellItem):
             super().wheelEvent(event)
+        elif self.zoom is not None:
+            super().wheelEvent(event)  # scroll the zoomed view
         else:
             event.accept()
 

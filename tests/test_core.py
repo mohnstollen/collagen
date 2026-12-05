@@ -574,3 +574,57 @@ def test_face_detection_runs_and_is_cached(tmp_path):
 
     cache.put(file_key(path), m)
     assert measure_file(path, cache).faces == [[0.1, 0.1, 0.2, 0.2, 0.9]]
+
+
+def test_export_respects_max_file_size(photo_dir, tmp_path):
+    files = scan_folder(photo_dir)
+    infos = [read_info(f) for f in files]
+    profile = Profile("Klein", 80, 80, 150)
+    req = LayoutRequest([i.aspect for i in infos], [(i.width, i.height) for i in infos], content_area(profile, Style()))
+    lay = suggest(req, "grid")[0]
+    free = export(tmp_path / "a.jpg", profile, lay, infos, quality=98)
+    assert free.quality == 98 and not free.note
+    profile.max_file_mb = free.file_size * 0.7 / 1e6
+    limited = export(tmp_path / "b.jpg", profile, lay, infos, quality=98)
+    assert limited.file_size <= profile.max_file_mb * 1e6 and limited.quality < 98
+    assert "gesenkt" in limited.note and "JPEG-Qualität" in limited.text()
+    profile.max_file_mb = 0.001
+    tiny = export(tmp_path / "c.jpg", profile, lay, infos)
+    assert tiny.quality == 70 and "Achtung" in tiny.note
+
+
+def test_polaroid_caption_render_and_roundtrip(photo_dir, tmp_path):
+    import numpy as np
+
+    from collagen.core.layout import caption_area
+    from collagen.core.project import Project, read_infos
+
+    files = scan_folder(photo_dir)
+    infos, _ = read_infos(files)
+    prj = Project(profile=Profile("Test", 120, 120, 100))
+    prj.add_photos(files[:2], infos)
+    prj.layout_kind = "polaroid"
+    prj.max_angle = 0
+    req, paths = prj.layout_request(infos)
+    prj.apply_layout(suggest(req, "polaroid", 0)[0], paths)
+    path = prj.cells[0].path
+    prj.captions[path] = "Ostsee 2026"
+    prj.save(tmp_path / "p.collagen")
+    loaded = Project.load(tmp_path / "p.collagen")
+    assert loaded.captions == {path: "Ostsee 2026"}
+
+    def ink(project):
+        lay, photos, crops = project.render_inputs(infos)
+        img = np.asarray(render(project.profile, lay, photos, crops, project.style))
+        cell = next(c for c in lay.cells if c.caption)
+        a = caption_area(cell.rect)
+        px = units.mm_to_px_f(1, 100)
+        x0, y0 = round((a.x + project.profile.bleed_mm) * px), round((a.y + project.profile.bleed_mm) * px)
+        strip = img[y0 : y0 + round(a.h * px), x0 : x0 + round(a.w * px)]
+        return int((strip.sum(axis=2) < 300).sum())  # dark ink pixels
+
+    assert ink(loaded) > 50
+    loaded.captions[path] = "x"
+    small = ink(loaded)
+    loaded.captions[path] = "Ein sehr langer Text, der kleiner werden muss"
+    assert ink(loaded) > small

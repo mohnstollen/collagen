@@ -341,6 +341,8 @@ def export_summary(results: list[PageExport], folder: Path) -> str:
         w = r.report.worst
         dpi = f"min. {w.dpi:.0f} dpi ({labels[w.status]})" if w else ""
         lines.append(f"✓ {name}  {r.report.file_size / 1e6:.1f} MB  {dpi}")
+        if r.report.note:
+            lines.append(f"    {r.report.note}")
     return "\n".join(lines)
 
 

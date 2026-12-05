@@ -22,6 +22,7 @@ def run(argv: list[str]) -> int:
     app.setWindowIcon(QIcon(str(Path(__file__).resolve().parents[1] / "data" / "collagen.svg")))
     win = MainWindow()
     win.show()
+    win.offer_recovery()
     open_args(win, [Path(a) for a in argv if not a.startswith("-")])
     return app.exec()
 

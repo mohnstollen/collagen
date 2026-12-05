@@ -26,6 +26,7 @@ def app():
 def win(app, tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     from PySide6.QtCore import QSettings
 
     QSettings.setDefaultFormat(QSettings.Format.IniFormat)
@@ -402,3 +403,76 @@ def test_smart_crop_on_canvas(app, win, photo_dir):
     c = w.canvas._cells[moved].crop()
     assert w.project.style.smart_crop
     assert (c.cx, c.cy) == pytest.approx((crops[moved].cx, crops[moved].cy), abs=1e-4)
+
+
+def test_autosave_and_recovery(app, win, photo_dir, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+
+    from collagen.gui.mainwindow import MainWindow, recovery_path
+
+    w = win
+    assert not w.autosave()  # nothing to save yet
+    open_and_fill(app, w, photo_dir)
+    w._on_swap(0, 1)
+    assert w.autosave() and recovery_path().exists()
+    assert not w.autosave()  # unchanged since the last autosave
+    cells = [c.path for c in w.project.cells]
+
+    # "crash": a new window finds the recovery file
+    w2 = MainWindow()
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+    assert w2.offer_recovery()
+    assert [c.path for c in w2.project.cells] == cells
+    assert not w2.undo.isClean() and "•" in w2.windowTitle()
+    w2.project_path = tmp_path / "gerettet.collagen"
+    assert w2.save_project()
+    assert not recovery_path().exists()
+    w2.close()
+
+    # declining deletes the copy
+    w._on_swap(0, 2)
+    assert w.autosave()
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.No)
+    w3 = MainWindow()
+    assert not w3.offer_recovery() and not recovery_path().exists()
+    w3.close()
+
+
+def test_view_zoom_print_size(app, win, photo_dir):
+    w = win
+    open_and_fill(app, w, photo_dir)
+    c = w.canvas
+    assert c.zoom is None and "ganze Seite" in w.status_zoom.text()
+    w.canvas.set_zoom(1.0)
+    assert c.zoom_percent() == pytest.approx(100, abs=0.5)
+    assert "100 %" in w.status_zoom.text()
+    # at print size 10 mm on paper are 10 mm on screen
+    assert c.transform().m11() == pytest.approx(c.screen_px_per_mm(), rel=1e-3)
+    c.zoom_by(2.0)
+    assert c.zoom_percent() == pytest.approx(200, abs=1)
+    w.canvas.set_zoom(None)
+    assert c.zoom is None and c.transform().m11() < c.screen_px_per_mm()
+    w.status_zoom.click()
+    assert c.zoom == 1.0
+
+
+def test_polaroid_caption_edit(app, win, photo_dir, monkeypatch):
+    from PySide6.QtWidgets import QInputDialog
+
+    w = win
+    open_and_fill(app, w, photo_dir)
+    w.kind_combo.setCurrentIndex(w.kind_combo.findData("polaroid"))
+    w._on_kind(0)
+    wait(app, layout_ready(w))
+    assert w.project.frame == "polaroid"
+    path = w.project.cells[1].path
+    monkeypatch.setattr(QInputDialog, "getText", lambda *a, **k: ("Kim, 7 Jahre", True))
+    w.edit_caption(1)
+    assert w.project.captions[path] == "Kim, 7 Jahre"
+    w.canvas.viewport().repaint()  # paints the caption with the handwriting font
+    w.undo.undo()
+    assert path not in w.project.captions
+    w.undo.redo()
+    monkeypatch.setattr(QInputDialog, "getText", lambda *a, **k: ("", True))
+    w.edit_caption(1)
+    assert path not in w.project.captions

@@ -10,7 +10,7 @@ from typing import Callable
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 
-from .layout import Layout, Rect, Thresholds, cell_dpi, photo_area, visible_pixels
+from .layout import CAPTION_EM, CAPTION_INK, Layout, Rect, Thresholds, caption_area, cell_dpi, photo_area, visible_pixels
 from .shapes import rasterize, rings_in_box
 from .photos import SRGB_ICC_BYTES, PhotoInfo, load_image
 from .profiles import Profile
@@ -265,6 +265,10 @@ def render(
         if polaroid:
             tile = Image.new("RGB", (cw, ch), hex_to_rgb(POLAROID_COLOR))
             tile.paste(photo, (ox, oy))
+            if cell.caption.strip():
+                cap = caption_area(cell.rect)
+                draw_caption(tile, cell.caption.strip(), (
+                    pm.length(cap.x - cell.rect.x), pm.length(cap.y - cell.rect.y), pm.length(cap.w), pm.length(cap.h)))
         elif style.border_mm > 0:
             border = pm.length(style.border_mm)
             tile = Image.new("RGB", (cw, ch), hex_to_rgb(style.border_color))
@@ -316,6 +320,8 @@ class ExportReport:
     height_mm: float
     file_size: int
     photos: list[PhotoReport]
+    quality: int | None = None  # JPEG quality actually used
+    note: str = ""
 
     @property
     def worst(self) -> PhotoReport | None:
@@ -325,8 +331,10 @@ class ExportReport:
         lines = [
             f"Datei:      {self.path}",
             f"Größe:      {self.width_px} × {self.height_px} px  ({self.width_mm:.2f} × {self.height_mm:.2f} mm bei {self.dpi} dpi)",
-            f"Dateigröße: {self.file_size / 1e6:.1f} MB",
+            f"Dateigröße: {self.file_size / 1e6:.1f} MB" + (f"  (JPEG-Qualität {self.quality})" if self.quality else ""),
         ]
+        if self.note:
+            lines.append(self.note)
         w = self.worst
         if w:
             label = {"green": "grün", "yellow": "gelb", "red": "rot"}[w.status]
@@ -344,6 +352,40 @@ def photo_reports(
         dpi = cell_dpi(info.width, info.height, cell.rect, style.border_mm, crop.zoom, frame=layout.frame)
         out.append(PhotoReport(info.path, dpi, th.status(dpi)))
     return out
+
+
+MIN_JPEG_QUALITY = 70
+CAPTION_FONT = Path(__file__).resolve().parents[1] / "data" / "Caveat.ttf"
+
+
+def caption_font(size_px: float):
+    from PIL import ImageFont
+
+    try:
+        return ImageFont.truetype(str(CAPTION_FONT), max(1, round(size_px)))
+    except OSError:  # font missing: Pillow's built-in scalable font
+        return ImageFont.load_default(max(1, round(size_px)))
+
+
+def caption_size(text: str, box_w: float, box_h: float, measure) -> float:
+    """Font size (em) for a caption: ``CAPTION_EM`` of the strip, smaller if the
+    text is too wide. ``measure(size)`` returns the text width at that size."""
+    size = CAPTION_EM * box_h
+    while size > 1 and measure(size) > 0.94 * box_w:
+        size *= 0.92
+    return size
+
+
+def draw_caption(tile: Image.Image, text: str, box: tuple[float, float, float, float]) -> None:
+    """Write ``text`` centred into ``box`` (x, y, w, h in tile pixels)."""
+    from PIL import ImageDraw
+
+    x, y, w, h = box
+    if w <= 2 or h <= 2:
+        return
+    size = caption_size(text, w, h, lambda s: caption_font(s).getlength(text))
+    draw = ImageDraw.Draw(tile)
+    draw.text((x + w / 2, y + h / 2), text, font=caption_font(size), fill=hex_to_rgb(CAPTION_INK), anchor="mm")
 
 
 def save_image(img: Image.Image, path: Path, dpi: int, fmt: str | None = None, quality: int = 95) -> None:
@@ -378,7 +420,24 @@ def export(
     style = style or Style()
     crops = crops or {}
     img = render(profile, layout, photos, crops, style, progress=progress)
-    save_image(img, Path(path), profile.dpi, quality=quality)
+    path = Path(path)
+    is_jpeg = path.suffix.lower() in (".jpg", ".jpeg")
+    save_image(img, path, profile.dpi, quality=quality)
+    note = ""
+    limit = profile.max_file_mb
+    if limit and path.stat().st_size > limit * 1e6:
+        if is_jpeg:
+            q = quality
+            while path.stat().st_size > limit * 1e6 and q > MIN_JPEG_QUALITY:
+                q = max(MIN_JPEG_QUALITY, q - 5)
+                save_image(img, path, profile.dpi, quality=q)
+            if path.stat().st_size > limit * 1e6:
+                note = f"Achtung: Auch mit JPEG-Qualität {q} größer als die erlaubten {limit:g} MB."
+            else:
+                note = f"Qualität auf {q} gesenkt, damit die Datei unter {limit:g} MB bleibt."
+            quality = q
+        else:
+            note = f"Achtung: Die PNG-Datei ist größer als die erlaubten {limit:g} MB – besser als JPEG exportieren."
     reports = photo_reports(layout, photos, crops, style, thresholds or Thresholds())
     return ExportReport(
         path=Path(path),
@@ -387,6 +446,8 @@ def export(
         dpi=profile.dpi,
         width_mm=profile.canvas_width_mm,
         height_mm=profile.canvas_height_mm,
-        file_size=Path(path).stat().st_size,
+        file_size=path.stat().st_size,
         photos=reports,
+        quality=quality if is_jpeg else None,
+        note=note,
     )

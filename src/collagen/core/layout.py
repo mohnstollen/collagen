@@ -77,6 +77,7 @@ class Cell:
     rect: Rect  # unrotated rectangle; rotation is about its centre
     photo: int  # index into the photo list of the request
     angle: float = 0.0  # degrees, clockwise on screen
+    caption: str = ""  # handwritten text on a polaroid card
 
 
 @dataclass
@@ -172,6 +173,17 @@ def photo_area(rect: Rect, border: float = 0.0, frame: str = "plain") -> Rect:
         inner_h = max(1e-6, min(inner_w, rect.h - top - rect.w * POLAROID_BOTTOM))
         return Rect(rect.x + side, rect.y + top, inner_w, inner_h)
     return rect.inset(border)
+
+
+def caption_area(rect: Rect) -> Rect:
+    """The free strip below the photo of a polaroid card (for the caption)."""
+    inner = photo_area(rect, 0.0, "polaroid")
+    top = inner.y + inner.h
+    return Rect(inner.x, top, inner.w, max(0.0, rect.y + rect.h - top))
+
+
+CAPTION_EM = 0.6  # font size relative to the caption strip height
+CAPTION_INK = "#2d3040"
 
 
 def cell_dpi(pw: int, ph: int, rect: Rect, border: float = 0.0, zoom: float = 1.0, frame: str = "plain") -> float:

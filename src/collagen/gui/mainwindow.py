@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import json
+import os
 from copy import deepcopy
+from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import QFileSystemWatcher, QSettings, QSize, Qt, QTimer
@@ -24,6 +27,7 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QListWidget,
@@ -67,6 +71,13 @@ from .thumbs import crop_source, layout_pixmap
 from .workers import run_async
 
 APP_TITLE = "Collagen"
+AUTOSAVE_MS = 60_000
+
+
+def recovery_path() -> Path:
+    """Where unsaved changes are kept in case Collagen does not close normally."""
+    base = os.environ.get("XDG_STATE_HOME") or os.path.join(Path.home(), ".local", "state")
+    return Path(base) / "collagen" / "wiederherstellung.collagen"
 
 
 class SnapshotCommand(QUndoCommand):
@@ -156,6 +167,10 @@ class MainWindow(QMainWindow):
         self._watch_timer.timeout.connect(self._check_folder)
         self._thumb_timer = QTimer(self, singleShot=True, interval=300)
         self._thumb_timer.timeout.connect(self._refresh_suggestion_thumbs)
+        self._autosave_timer = QTimer(self, interval=AUTOSAVE_MS)
+        self._autosave_timer.timeout.connect(self.autosave)
+        self._autosave_timer.start()
+        self._autosaved_at: int | None = None  # undo index of the last autosave
 
         self.undo = QUndoStack(self)
         self.undo.cleanChanged.connect(lambda _c: self._update_title())
@@ -422,6 +437,13 @@ class MainWindow(QMainWindow):
         dock_r.setMinimumWidth(330)
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, dock_r)
 
+        self.status_zoom = QPushButton("ganze Seite")
+        self.status_zoom.setFlat(True)
+        self.status_zoom.setToolTip(
+            "Ansicht: Strg+0 ganze Seite · Strg+1 Druckgröße (100 %) · Strg+Mausrad zoomen · "
+            "mittlere Maustaste verschieben"
+        )
+        self.statusBar().addPermanentWidget(self.status_zoom)
         self.status_ampel = QLabel()
         self.statusBar().addPermanentWidget(self.status_ampel)
 
@@ -474,6 +496,11 @@ class MainWindow(QMainWindow):
             chk.toggled.connect(a.setChecked)
             m.addAction(a)
         m.addSeparator()
+        act(m, "Ganze Seite", lambda: self.canvas.set_zoom(None), "Ctrl+0")
+        act(m, "100 % (Druckgröße)", lambda: self.canvas.set_zoom(1.0), "Ctrl+1")
+        act(m, "Vergrößern", lambda: self.canvas.zoom_by(1.25), QKeySequence.StandardKey.ZoomIn)
+        act(m, "Verkleinern", lambda: self.canvas.zoom_by(0.8), QKeySequence.StandardKey.ZoomOut)
+        m.addSeparator()
         self.act_overview = act(m, "Gesamtvorschau (Kalender)", self.show_overview, "Ctrl+G")
         self.act_prev = act(m, "Vorherige Seite", lambda: self.step_page(-1), "Ctrl+PgUp")
         self.act_next = act(m, "Nächste Seite", lambda: self.step_page(1), "Ctrl+PgDown")
@@ -491,6 +518,9 @@ class MainWindow(QMainWindow):
         c.filesDropped.connect(self._on_files_dropped)
         c.cellMenuRequested.connect(self._cell_menu)
         c.cellSelected.connect(lambda _i: self._update_ampel())
+        c.captionRequested.connect(self.edit_caption)
+        c.zoomChanged.connect(lambda text: self.status_zoom.setText(f"Ansicht: {text}"))
+        self.status_zoom.clicked.connect(lambda: self.canvas.set_zoom(None if self.canvas.zoom is not None else 1.0))
         self.pool.toggleUsed.connect(self._toggle_used)
         self.pool.toggleFocus.connect(self._toggle_focus)
         self.pool.removeRequested.connect(self._remove_photos)
@@ -1079,6 +1109,7 @@ class MainWindow(QMainWindow):
         a_reset = menu.addAction("Ausschnitt zurücksetzen")
         a_focus = menu.addAction("Als Hauptbild markieren (an/aus)")
         a_blur = menu.addAction("Als Unschärfe-Hintergrund verwenden")
+        a_caption = menu.addAction("Beschriftung …") if self.project.frame == "polaroid" else None
         menu.addSeparator()
         a_remove = menu.addAction("Aus der Collage nehmen")
         chosen = menu.exec(pos)
@@ -1088,8 +1119,28 @@ class MainWindow(QMainWindow):
             self.toggle_focus_selected()
         elif chosen == a_blur:
             self._bg_from_selected()
+        elif a_caption is not None and chosen == a_caption:
+            self.edit_caption(index)
         elif chosen == a_remove:
             self.remove_selected_cell()
+
+    def edit_caption(self, index: int) -> None:
+        """Text on the white strip of a polaroid card."""
+        if not 0 <= index < len(self.project.cells):
+            return
+        path = self.project.cells[index].path
+        old = self.project.captions.get(path, "")
+        text, ok = QInputDialog.getText(self, "Beschriftung", f"Text auf der Polaroid-Karte ({path.name}):", text=old)
+        if not ok or text.strip() == old:
+            return
+
+        def fn():
+            if text.strip():
+                self.project.captions[path] = text.strip()
+            else:
+                self.project.captions.pop(path, None)
+
+        self.change("Beschriftung", fn)
 
     def _selected_cell_path(self) -> Path | None:
         i = self.canvas.selected
@@ -1160,6 +1211,7 @@ class MainWindow(QMainWindow):
         self.project = Project(profile=profile, style=style, thresholds=th, quality=self.project.quality)
         self.calendar = None
         self.project_path = None
+        self.clear_recovery()
         self.suggestions, self.suggestion_paths = [], []
         self.ratings = {}
         self.pool.set_quality({})
@@ -1173,17 +1225,90 @@ class MainWindow(QMainWindow):
         if self._maybe_save():
             self._new_project_state()
 
+    # ================================================================ autosave
+    def autosave(self) -> bool:
+        """Keep a copy of unsaved changes (see :func:`recovery_path`)."""
+        try:
+            if self.undo.isClean() or self._autosaved_at == self.undo.index():
+                return False
+        except RuntimeError:  # during shutdown
+            return False
+        doc = self._doc()
+        if (self.calendar.is_empty() if self.calendar is not None else not self.project.photos):
+            return False
+        path = recovery_path()
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            data = doc.to_dict(base=path.parent.resolve())
+            data["autosave"] = {
+                "project_path": str(self.project_path) if self.project_path else None,
+                "time": datetime.now().isoformat(timespec="seconds"),
+            }
+            tmp = path.with_name(f".{path.name}.tmp")
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False)
+            os.replace(tmp, path)
+        except OSError as exc:
+            self.statusBar().showMessage(f"Automatisches Speichern fehlgeschlagen: {exc}", 8000)
+            return False
+        self._autosaved_at = self.undo.index()
+        return True
+
+    def clear_recovery(self) -> None:
+        self._autosaved_at = None
+        try:
+            recovery_path().unlink()
+        except OSError:
+            pass
+
+    def offer_recovery(self) -> bool:
+        """After a crash: offer to restore the autosaved changes. True if restored."""
+        path = recovery_path()
+        if not path.exists():
+            return False
+        try:
+            with open(path, encoding="utf-8") as f:
+                meta = json.load(f).get("autosave", {})
+            when = datetime.fromisoformat(meta.get("time", "")).strftime("%d.%m.%Y %H:%M")
+        except (OSError, ValueError, AttributeError):
+            meta, when = {}, "?"
+        original = meta.get("project_path")
+        where = f"Projekt „{Path(original).name}“" if original else "ein ungespeichertes Projekt"
+        r = QMessageBox.question(
+            self,
+            "Wiederherstellen",
+            f"Collagen wurde nicht ordnungsgemäß beendet.\n\n"
+            f"Ungespeicherte Änderungen an {where} vom {when} wiederherstellen?",
+        )
+        if r != QMessageBox.StandardButton.Yes:
+            self.clear_recovery()
+            return False
+        try:
+            doc = load_document(path)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            QMessageBox.critical(self, "Wiederherstellen", f"Wiederherstellen fehlgeschlagen:\n{exc}")
+            return False
+        self._show_document(doc, Path(original) if original else None)
+        self.undo.resetClean()  # unsaved until the user saves
+        self._update_title()
+        self.statusBar().showMessage("Änderungen wiederhergestellt – bitte speichern.", 10000)
+        return True
+
     def open_project(self, path: Path) -> None:
         try:
             doc = load_document(path)
         except (OSError, ValueError, KeyError, TypeError) as exc:
             QMessageBox.critical(self, "Projekt öffnen", f"Das Projekt konnte nicht geöffnet werden:\n{exc}")
             return
+        self._show_document(doc, Path(path))
+        self.clear_recovery()
+
+    def _show_document(self, doc, path: Path | None) -> None:
         if isinstance(doc, Calendar):
             self.calendar, self.project = doc, doc.page
         else:
             self.calendar, self.project = None, doc
-        self.project_path = Path(path)
+        self.project_path = path
         self.infos = {}
         infos, _ = read_infos([p for p in self._all_photos() if p.exists()])
         self.infos.update(infos)
@@ -1226,6 +1351,7 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Speichern", f"Speichern fehlgeschlagen:\n{exc}")
             return False
         self.undo.setClean()
+        self.clear_recovery()
         self.statusBar().showMessage(f"Gespeichert: {self.project_path}", 5000)
         self._update_title()
         return True
@@ -1395,6 +1521,7 @@ class MainWindow(QMainWindow):
     def _set_calendar(self, cal: Calendar, infos: dict, path: Path | None = None) -> None:
         self.calendar, self.project = cal, cal.page
         self.project_path = path
+        self.clear_recovery()
         self.infos.update(infos)
         self.suggestions, self.suggestion_paths = [], []
         self.ratings = {}
@@ -1770,6 +1897,8 @@ class MainWindow(QMainWindow):
         if not self._maybe_save():
             event.ignore()
             return
+        self.clear_recovery()
+        self._autosave_timer.stop()
         self.settings.setValue("geometry", self.saveGeometry())
         self.proxies.shutdown()
         event.accept()

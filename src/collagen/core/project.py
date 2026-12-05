@@ -33,6 +33,7 @@ class Project:
     focus: set[Path] = field(default_factory=set)  # main photos ("Hauptbild")
     cells: list[ProjectCell] = field(default_factory=list)
     crops: dict[Path, Crop] = field(default_factory=dict)
+    captions: dict[Path, str] = field(default_factory=dict)  # polaroid captions
     layout_kind: str = "auto"
     layout_label: str = ""
     frame: str = "plain"  # of the applied layout
@@ -79,6 +80,7 @@ class Project:
         self.focus -= gone
         for p in gone:
             self.crops.pop(p, None)
+            self.captions.pop(p, None)
         self.cells = [c for c in self.cells if c.path not in gone]
 
     def resort(self, infos: dict[Path, PhotoInfo], scores: dict[Path, float] | None = None) -> None:
@@ -182,7 +184,7 @@ class Project:
         photos = [infos[c.path] for c in cells]
         layout = Layout(
             "custom",
-            [Cell(c.rect, i, c.angle) for i, c in enumerate(cells)],
+            [Cell(c.rect, i, c.angle, self.captions.get(c.path, "")) for i, c in enumerate(cells)],
             label=self.layout_label,
             frame=self.frame,
             shape=self.shape,
@@ -239,6 +241,7 @@ class Project:
         self.excluded = {m(p) for p in self.excluded}
         self.focus = {m(p) for p in self.focus}
         self.crops = {m(p): c for p, c in self.crops.items()}
+        self.captions = {m(p): t for p, t in self.captions.items()}
         for c in self.cells:
             c.path = m(c.path)
 
@@ -261,6 +264,7 @@ class Project:
             "focus": sorted(rel(p) for p in self.focus),
             "cells": [{"rect": c.rect.to_list(), "photo": rel(c.path), "angle": round(c.angle, 3)} for c in self.cells],
             "crops": {rel(p): [c.zoom, c.cx, c.cy] for p, c in self.crops.items()},
+            "captions": {rel(p): t for p, t in self.captions.items() if t},
             "layout": {
                 "kind": self.layout_kind,
                 "label": self.layout_label,
@@ -302,6 +306,7 @@ class Project:
                 for c in d.get("cells", [])
             ],
             crops={ab(k): Crop(*v) for k, v in d.get("crops", {}).items()},
+            captions={ab(k): str(v) for k, v in d.get("captions", {}).items()},
             layout_kind=lay.get("kind", "auto"),
             layout_label=lay.get("label", ""),
             seed=int(lay.get("seed", 0)),
