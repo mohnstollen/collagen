@@ -321,7 +321,7 @@ Entscheidung: vorerst unwichtig, da der Kalender-Editor des Anbieters selbst Tex
 
 ---
 
-## 16. Umsetzungsstand MVP (05.12.2026)
+## 16. Umsetzungsstand (05.12.2026)
 
 | Bereich | Stand |
 |---|---|
@@ -338,5 +338,6 @@ Entscheidung: vorerst unwichtig, da der Kalender-Editor des Anbieters selbst Tex
 | Smart Crop | Gesichtserkennung (YuNet, OpenCV, lokal) in der Hintergrundanalyse mit Cache; automatischer Ausschnitt hält Gesichter samt Haaren und Kinn im Feld; Layout-Bewertung und Zuordnung vermeiden Felder, die Gesichter abschneiden; Handausschnitt hat Vorrang, Zurücksetzen führt zum Smart Crop; abschaltbar; auch in Export, CLI und Vorschauen |
 | Kalender-Serienmodus | 13 Seiten (Deckblatt, Januar–Dezember) in einer Projektdatei; Zuordnung über Unterordner (`01_Januar`, `Januar`, `2027-03` …) oder Aufnahmedatum (optional Jahr); gemeinsames Format, Gestaltung, Ampel und Exportqualität, Layout pro Seite; Seitenleiste mit Vorschau, Ampel und Doppelt-Warnung; Gesamtvorschau; Fotos per Drag & Drop auf andere Seiten; Warnung bei doppelten Fotos (abschaltbar); Batch-Export `00_Deckblatt.jpg` … mit Bericht; Seiten werden nach Format-/Abstandsänderungen automatisch neu angeordnet; Rückgängig über Seiten hinweg |
 | CLI | `collagen.sh render ORDNER -o datei.jpg`, `collagen.sh kalender HAUPTORDNER -o EXPORTORDNER` |
+| MVP-Reste (umgesetzt) | Felder sperren (Platz und Größe bleiben, übrige Fotos werden im freien Raum neu verteilt; auch bei Polaroid/Kreuz und quer), automatisches Speichern (Wiederherstellungsdatei, Angebot nach Absturz), Zoom „ganze Seite“/„100 % Druckgröße“ mit Strg+Mausrad und Verschieben, maximale Dateigröße beim Export (JPEG-Qualität wird gesenkt), Polaroid-Beschriftung in Handschrift (Caveat, OFL) |
 
-**Noch nicht umgesetzt (bewusst nach dem MVP):** Felder sperren und Rest neu verteilen, automatisches Speichern, Zoomstufe „100 % Druckgröße“ und Druckprobe, maximale Dateigröße beim Export, eigener Hell/Dunkel-Umschalter (die App folgt dem Desktop-Design), Polaroid-Beschriftung und Klebeband-Deko, eigene Formen (SVG/PNG), Fotos frei drehen und verschieben, alles aus Version 2 und „Später“.
+**Noch nicht umgesetzt:** Druckprobe (Ausschnitt in Originalgröße drucken), eigener Hell/Dunkel-Umschalter (die App folgt dem Desktop-Design), Klebeband-/Pin-Deko, eigene Formen (SVG/PNG), Fotos frei drehen und verschieben, Vorauswahl Stufe 2 und alles aus „Später“.

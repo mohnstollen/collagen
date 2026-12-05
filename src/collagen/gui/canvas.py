@@ -276,6 +276,8 @@ class CellItem(QGraphicsItem):
             f.setPointSizeF(3.2)
             painter.setFont(f)
             painter.drawText(star, Qt.AlignmentFlag.AlignCenter, "★")
+        if self.cell.path in prj.locked:
+            self._paint_lock(painter, inner)
         if self._hover and self.view.drag_target < 0:
             c, r = self.remove_button()
             painter.setPen(QPen(QColor("white"), r * 0.12))
@@ -298,6 +300,24 @@ class CellItem(QGraphicsItem):
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawRect(outer)
 
+    def _paint_lock(self, painter: QPainter, inner: QRectF) -> None:
+        """Padlock badge in the lower left corner of a locked cell."""
+        scale = self.view.transform().m11() or 1.0
+        r = min(11.0 / scale, inner.width() / 5, inner.height() / 5)
+        c = QPointF(inner.left() + r + 4.0 / scale, inner.bottom() - r - 4.0 / scale)
+        painter.save()
+        painter.setPen(QPen(QColor("white"), r * 0.1))
+        painter.setBrush(QColor(20, 20, 20, 190))
+        painter.drawEllipse(c, r, r)
+        body = QRectF(c.x() - r * 0.42, c.y() - r * 0.08, r * 0.84, r * 0.6)
+        painter.setPen(QPen(QColor("white"), r * 0.13))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawArc(QRectF(c.x() - r * 0.27, c.y() - r * 0.55, r * 0.54, r * 0.6), 0, 180 * 16)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("white"))
+        painter.drawRoundedRect(body, r * 0.08, r * 0.08)
+        painter.restore()
+
     # interaction ---------------------------------------------------
     def hoverEnterEvent(self, event) -> None:
         info = self.info
@@ -311,6 +331,8 @@ class CellItem(QGraphicsItem):
                 "Strg+Ziehen: mit anderem Feld tauschen oder zurück in den Fotopool\n"
                 "Doppelklick: Ausschnitt zurücksetzen · ×: aus der Collage nehmen"
                 + ("\nDoppelklick auf den weißen Rand unten: beschriften" if self.view.project.frame == "polaroid" else "")
+                + ("\n🔒 gesperrt: bleibt beim Neu-Anordnen an seinem Platz (L)" if self.cell.path in self.view.project.locked
+                   else "\nL: Feld sperren – bleibt beim Neu-Anordnen an seinem Platz")
             )
         self._hover = True
         self.update()

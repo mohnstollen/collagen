@@ -13,7 +13,7 @@ from __future__ import annotations
 import itertools
 import math
 import random
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
@@ -128,6 +128,7 @@ class LayoutRequest:
     shape: ShapeSpec | None = None  # for kind "shape"
     max_angle: float = 10.0  # rotation range for scatter/polaroid
     faces: list | None = None  # per photo: detected faces (smart crop), see core.faces
+    fixed: list = field(default_factory=list)  # locked cells: (photo index, Rect, angle)
     _cut_memo: dict = field(default_factory=dict, repr=False, compare=False)
 
     def face_cut(self, photo: int, cell_aspect: float) -> float:
@@ -759,6 +760,179 @@ def shape_candidates(req: LayoutRequest, photos: list[int], area: Rect) -> list[
 # ---------------------------------------------------------------- engine
 
 
+# ---------------------------------------------------------------- locked cells
+
+
+def _slab_regions(a: Rect, obstacles: list[Rect]) -> list[Rect]:
+    """Free rectangles of ``a`` around ``obstacles``: horizontal slabs between all
+    obstacle edges, merged downwards where the free interval stays the same."""
+    eps = 1e-6
+    ys = sorted({a.y, a.y + a.h} | {min(max(v, a.y), a.y + a.h) for o in obstacles for v in (o.y, o.y + o.h)})
+    out: list[Rect] = []
+    open_: dict[tuple[float, float], tuple[float, float]] = {}
+    for y0, y1 in zip(ys, ys[1:]):
+        if y1 - y0 < eps:
+            continue
+        blocked = sorted(
+            (max(o.x, a.x), min(o.x + o.w, a.x + a.w)) for o in obstacles if o.y < y1 - eps and o.y + o.h > y0 + eps
+        )
+        x, free = a.x, []
+        for b0, b1 in blocked:
+            if b0 > x + eps:
+                free.append((x, b0))
+            x = max(x, b1)
+        if a.x + a.w > x + eps:
+            free.append((x, a.x + a.w))
+        new_open = {}
+        for x0, x1 in free:
+            key = (round(x0, 6), round(x1, 6))
+            prev = open_.get(key)
+            new_open[key] = (prev[0], y1) if prev is not None and abs(prev[1] - y0) < eps else (y0, y1)
+        for key, (s, e) in open_.items():
+            if key not in new_open or new_open[key][0] != s:
+                out.append(Rect(key[0], s, key[1] - key[0], e - s))
+        open_ = new_open
+    out += [Rect(k[0], s, k[1] - k[0], e - s) for k, (s, e) in open_.items()]
+    return out
+
+
+def _separate(rects: list[Rect], gap: float) -> list[Rect]:
+    """Shrink touching rectangles so that neighbours keep ``gap`` between them."""
+    eps = 1e-6
+    out = []
+    for r in rects:
+        left = top = right = bottom = 0.0
+        for q in rects:
+            if q is r:
+                continue
+            v_overlap = min(r.y + r.h, q.y + q.h) - max(r.y, q.y) > eps
+            h_overlap = min(r.x + r.w, q.x + q.w) - max(r.x, q.x) > eps
+            if v_overlap and abs(r.x + r.w - q.x) < eps:
+                right = gap / 2
+            if v_overlap and abs(q.x + q.w - r.x) < eps:
+                left = gap / 2
+            if h_overlap and abs(r.y + r.h - q.y) < eps:
+                bottom = gap / 2
+            if h_overlap and abs(q.y + q.h - r.y) < eps:
+                top = gap / 2
+        out.append(Rect(r.x + left, r.y + top, max(0.0, r.w - left - right), max(0.0, r.h - top - bottom)))
+    return out
+
+
+def free_regions(area: Rect, obstacles: list[Rect], gap: float, min_size: float = 15.0) -> list[Rect]:
+    """The space left free by locked cells as a few rectangles (best of a
+    horizontal and a vertical split: most usable area, then fewest pieces)."""
+    best: tuple | None = None
+    for transpose in (False, True):
+        a = area.transposed() if transpose else area
+        obs = [o.transposed() if transpose else o for o in obstacles]
+        rects = _slab_regions(a, obs)
+        if transpose:
+            rects = [r.transposed() for r in rects]
+        rects = [r for r in _separate(rects, gap) if r.w >= min_size and r.h >= min_size]
+        usable = sum(r.area for r in rects) / max(area.area, 1e-6)
+        key = (-round(usable, 2), len(rects))
+        if best is None or key < best[0]:
+            best = (key, rects)
+    rects = best[1] if best else []
+    return sorted(rects, key=lambda r: (round(r.y, 1), r.x))
+
+
+def _subrequest(req: LayoutRequest, photos: list[int], area: Rect) -> LayoutRequest:
+    return LayoutRequest(
+        aspects=[req.aspects[p] for p in photos],
+        pixel_sizes=[req.pixel_sizes[p] for p in photos],
+        area=area,
+        gap=req.gap,
+        border=req.border,
+        zones=req.zones,
+        focus={i for i, p in enumerate(photos) if p in req.focus},
+        thresholds=req.thresholds,
+        keep_order=req.keep_order,
+        columns=None,
+        shape=req.shape,
+        max_angle=req.max_angle,
+        faces=[req.faces[p] for p in photos] if req.faces else None,
+    )
+
+
+def _fixed_cells(req: LayoutRequest) -> list[Cell]:
+    return [Cell(rect, p, angle) for p, rect, angle in req.fixed]
+
+
+def fixed_candidates(req: LayoutRequest, kind: str, rng: random.Random, attempts: int = 5) -> list[Layout]:
+    """Layouts that keep the locked cells and arrange the other photos around them."""
+    fixed = _fixed_cells(req)
+    locked = {c.photo for c in fixed}
+    free = [p for p in range(req.n) if p not in locked]
+    note = f" · {len(fixed)} gesperrt"
+    if not free:
+        return [Layout(kind if kind != "auto" else "grid", fixed, label="gesperrt")]
+    if kind in FREE_KINDS:
+        sub = _subrequest(req, free, req.area)
+        out = []
+        for lay in free_candidates(sub, list(range(len(free))), req.area, rng, polaroid=kind == "polaroid"):
+            cells = [Cell(c.rect, free[c.photo], c.angle) for c in lay.cells] + fixed
+            out.append(Layout(lay.kind, cells, label=lay.label + note, frame=lay.frame))
+        return out
+    obstacles = []
+    for c in fixed:
+        hx, hy = rotated_half_extents(c.rect.w, c.rect.h, c.angle)
+        cx, cy = c.rect.x + c.rect.w / 2, c.rect.y + c.rect.h / 2
+        obstacles.append(Rect(cx - hx - req.gap, cy - hy - req.gap, 2 * hx + 2 * req.gap, 2 * hy + 2 * req.gap))
+    regions = free_regions(req.area, obstacles, req.gap, min_size=max(15.0, 3 * req.gap))
+    if not regions:
+        return []
+    total = sum(r.area for r in regions)
+    regions = [r for r in regions if r.area >= 0.3 * total / len(free)] or [max(regions, key=lambda r: r.area)]
+    if len(free) < len(regions):
+        regions = sorted(sorted(regions, key=lambda r: -r.area)[: len(free)], key=lambda r: (round(r.y, 1), r.x))
+    counts = _allocate(len(free), [r.area for r in regions])
+    sub_kind = kind if kind in ("auto", "grid", "mosaic", "hero", "strip") else "auto"
+    out: list[Layout] = []
+    for attempt in range(attempts):
+        if req.keep_order:
+            order = list(free)
+            if attempt:
+                break
+        elif attempt == 0:
+            # wide photos to wide regions
+            order = sorted(free, key=lambda p: -req.aspects[p])
+            ranked = sorted(range(len(regions)), key=lambda i: -regions[i].aspect)
+            chunks_by_region: dict[int, list[int]] = {}
+            k = 0
+            for i in ranked:
+                chunks_by_region[i] = order[k : k + counts[i]]
+                k += counts[i]
+        else:
+            order = list(free)
+            rng.shuffle(order)
+        if req.keep_order or attempt > 0:
+            chunks_by_region, k = {}, 0
+            for i in range(len(regions)):
+                chunks_by_region[i] = order[k : k + counts[i]]
+                k += counts[i]
+        per_region = []
+        for i, region in enumerate(regions):
+            chunk = chunks_by_region[i]
+            if not chunk:
+                continue
+            lays = suggest(_subrequest(req, chunk, region), sub_kind if len(chunk) > 1 else "grid", 0, 2)
+            if not lays:
+                break
+            per_region.append((chunk, lays))
+        else:
+            for v in range(2):
+                cells, labels = [], []
+                for chunk, lays in per_region:
+                    lay = lays[min(v, len(lays) - 1)]
+                    cells += [Cell(c.rect, chunk[c.photo], c.angle) for c in lay.cells]
+                    labels.append(lay.label)
+                main = max(per_region, key=lambda cl: len(cl[0]))[1][0]
+                out.append(Layout(kind if kind != "auto" else main.kind, cells + fixed, label=main.label + note))
+    return out
+
+
 def single_layout(req: LayoutRequest, photos: list[int], area: Rect) -> list[Layout]:
     return [Layout("grid", [Cell(area, photos[0])], label="Einzelbild")]
 
@@ -775,7 +949,13 @@ def suggest(req: LayoutRequest, kind: str = "auto", seed: int = 0, count: int = 
         return []
     area = req.area
     cands: list[Layout] = []
-    if kind == "scatter":
+    if req.fixed and kind != "shape":
+        cands = fixed_candidates(req, kind, rng)
+        if not cands:  # locked cells leave no room: arrange everything anew
+            req = replace(req, fixed=[], _cut_memo={})
+    if cands:
+        pass
+    elif kind == "scatter":
         cands = free_candidates(req, photos, area, rng, polaroid=False)
     elif kind == "polaroid":
         cands = free_candidates(req, photos, area, rng, polaroid=True)

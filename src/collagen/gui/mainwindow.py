@@ -484,6 +484,8 @@ class MainWindow(QMainWindow):
         act(m, "Ausschnitt zurücksetzen", self.reset_crop, "0")
         act(m, "Foto aus der Collage nehmen", self.remove_selected_cell, QKeySequence.StandardKey.Delete)
         act(m, "Als Hauptbild markieren (an/aus)", self.toggle_focus_selected, "H")
+        act(m, "Feld sperren / entsperren", self.toggle_lock_selected, "L")
+        act(m, "Alle Sperren aufheben", self.unlock_all)
         m.addSeparator()
         act(m, "Serien: nur das beste Foto verwenden", self.use_best_of_series)
         act(m, "Unscharfe und fehlbelichtete Fotos nicht verwenden", self.drop_flagged)
@@ -1110,6 +1112,8 @@ class MainWindow(QMainWindow):
         a_focus = menu.addAction("Als Hauptbild markieren (an/aus)")
         a_blur = menu.addAction("Als Unschärfe-Hintergrund verwenden")
         a_caption = menu.addAction("Beschriftung …") if self.project.frame == "polaroid" else None
+        locked = 0 <= index < len(self.project.cells) and self.project.cells[index].path in self.project.locked
+        a_lock = menu.addAction("Sperre aufheben" if locked else "Feld sperren (Platz behalten)")
         menu.addSeparator()
         a_remove = menu.addAction("Aus der Collage nehmen")
         chosen = menu.exec(pos)
@@ -1121,8 +1125,34 @@ class MainWindow(QMainWindow):
             self._bg_from_selected()
         elif a_caption is not None and chosen == a_caption:
             self.edit_caption(index)
+        elif chosen == a_lock:
+            self.toggle_lock(index)
         elif chosen == a_remove:
             self.remove_selected_cell()
+
+    def toggle_lock(self, index: int) -> None:
+        """Locked cells keep place and size when the collage is arranged anew."""
+        if not 0 <= index < len(self.project.cells):
+            return
+        if self.project.layout_kind == "shape":
+            self.statusBar().showMessage("In Formen (Herz …) lassen sich Felder nicht sperren.", 6000)
+            return
+        path = self.project.cells[index].path
+        if path in self.project.locked:
+            self.change("Sperre aufheben", lambda: self.project.locked.discard(path))
+        else:
+            self.change("Feld sperren", lambda: self.project.locked.add(path))
+            self.statusBar().showMessage(
+                "Feld gesperrt: „Neu würfeln“, andere Layout-Arten und neue Fotos verteilen nur noch die übrigen Felder.", 8000
+            )
+
+    def toggle_lock_selected(self) -> None:
+        if self.canvas.selected >= 0:
+            self.toggle_lock(self.canvas.selected)
+
+    def unlock_all(self) -> None:
+        if self.project.locked:
+            self.change("Alle Sperren aufheben", self.project.locked.clear)
 
     def edit_caption(self, index: int) -> None:
         """Text on the white strip of a polaroid card."""

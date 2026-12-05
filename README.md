@@ -99,10 +99,13 @@ gezeigten Seite einen Ordner zu.
 | Foto aus der Collage nehmen | **×** auf dem Foto, Taste Entf, oder mit Strg zurück in den Fotopool ziehen |
 | In die Collage / heraus | Doppelklick im Fotopool |
 | Hauptbild (größtes Feld) | Rechtsklick → „Als Hauptbild markieren“ oder Taste `H` |
+| Feld sperren (bleibt beim Neu-Anordnen stehen) | Rechtsklick → „Feld sperren“ oder Taste `L`; 🔒 im Feld. *Bearbeiten → Alle Sperren aufheben* |
+| Polaroid beschriften | Doppelklick auf den weißen Rand unten (oder Rechtsklick → „Beschriftung …“) |
+| Druckgröße prüfen | Strg+1 = 100 % (echte Größe auf dem Bildschirm), Strg+0 = ganze Seite, Strg+Mausrad zoomen, mittlere Maustaste verschieben |
 | Andere Layout-Vorschläge | **Neu würfeln** (Taste `R`) oder Vorschlag rechts anklicken |
 | Rückgängig / Wiederholen | Strg+Z / Strg+Umschalt+Z |
 | Exportieren | Strg+E |
-| Projekt speichern | Strg+S (Datei `*.collagen`) |
+| Projekt speichern | Strg+S (Datei `*.collagen`); ungespeicherte Änderungen werden jede Minute gesichert und nach einem Absturz beim nächsten Start angeboten |
 
 ### Layout-Arten
 
@@ -156,6 +159,8 @@ Die Sperrzonen sind aus einem Editor-Screenshot geschätzt. Wer sie anpassen wil
 **Profile verwalten … → Duplizieren** und die Werte ändern.
 
 Eigene Profile liegen in `~/.config/collagen/profiles/` und lassen sich im- und exportieren.
+Hat ein Profil eine **maximale Dateigröße**, senkt der Export die JPEG-Qualität (bis 70), bis die
+Datei passt, und vermerkt das im Exportbericht.
 
 ## Kommandozeile
 

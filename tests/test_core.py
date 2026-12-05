@@ -628,3 +628,78 @@ def test_polaroid_caption_render_and_roundtrip(photo_dir, tmp_path):
     small = ink(loaded)
     loaded.captions[path] = "Ein sehr langer Text, der kleiner werden muss"
     assert ink(loaded) > small
+
+
+def _overlap(a, b):
+    ox = min(a.x + a.w, b.x + b.w) - max(a.x, b.x)
+    oy = min(a.y + a.h, b.y + b.h) - max(a.y, b.y)
+    return ox > 1e-6 and oy > 1e-6
+
+
+def test_free_regions_around_locked_cells():
+    from collagen.core.layout import free_regions
+
+    area = Rect(0, 0, 300, 300)
+    regions = free_regions(area, [Rect(-3, -3, 156, 106)], 3)
+    assert len(regions) == 2
+    centre = free_regions(area, [Rect(97, 97, 106, 106)], 3)
+    assert len(centre) == 4
+    for rs in (regions, centre):
+        for i, a in enumerate(rs):
+            assert not _overlap(a, Rect(97, 97, 106, 106)) or rs is regions
+            for b in rs[i + 1 :]:
+                assert not _overlap(a, b)
+    assert free_regions(area, [Rect(-3, -3, 306, 306)], 3) == []
+
+
+@pytest.mark.parametrize("kind", ["auto", "grid", "mosaic", "hero", "strip", "polaroid"])
+def test_locked_cells_keep_their_place(kind):
+    sizes = [(3000, 2000), (2000, 3000), (3000, 2000), (3000, 3000), (4000, 2000), (3000, 2000)]
+    locked = Rect(0, 0, 150, 100)
+    req = _request(sizes, fixed=[(2, locked, 0.0)])
+    layouts = suggest(req, kind, seed=1)
+    assert layouts
+    for lay in layouts:
+        assert sorted(c.photo for c in lay.cells) == list(range(6))
+        fixed = next(c for c in lay.cells if c.photo == 2)
+        assert fixed.rect == locked
+        if kind != "polaroid":
+            for i, a in enumerate(lay.cells):
+                for b in lay.cells[i + 1 :]:
+                    assert not _overlap(a.rect, b.rect), (a, b)
+        else:
+            assert lay.cells[-1] is fixed  # locked cards stay on top
+
+
+def test_locked_cells_without_room_are_ignored():
+    req = _request([(3000, 2000)] * 3, fixed=[(0, Rect(0, 0, 300, 300), 0.0)])
+    lay = suggest(req, "grid")[0]
+    assert sorted(c.photo for c in lay.cells) == [0, 1, 2]
+    assert all(c.rect != Rect(0, 0, 300, 300) for c in lay.cells)
+
+
+def test_project_locks_follow_the_place(photo_dir, tmp_path):
+    from collagen.core.project import Project, read_infos
+
+    files = scan_folder(photo_dir)
+    infos, _ = read_infos(files)
+    prj = Project()
+    prj.add_photos(files, infos)
+    req, paths = prj.layout_request(infos)
+    prj.apply_layout(suggest(req, "mosaic")[0], paths)
+    a, b = prj.cells[0].path, prj.cells[1].path
+    rect0 = prj.cells[0].rect
+    prj.locked.add(a)
+    prj.swap_cells(0, 1)
+    assert prj.locked == {b}  # the photo now in the locked place is locked
+    prj.save(tmp_path / "p.collagen")
+    loaded = Project.load(tmp_path / "p.collagen")
+    assert loaded.locked == {b}
+    # a new layout keeps the locked cell; removing its photo drops the lock
+    loaded.seed = 3
+    loaded.relayout(infos)
+    cell = next(c for c in loaded.cells if c.path == b)
+    assert cell.rect.to_list() == pytest.approx(rect0.to_list(), abs=1e-3)
+    loaded.excluded.add(b)
+    loaded.relayout(infos)
+    assert loaded.locked == set() and len(loaded.cells) == 4

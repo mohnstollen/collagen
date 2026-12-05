@@ -476,3 +476,28 @@ def test_polaroid_caption_edit(app, win, photo_dir, monkeypatch):
     monkeypatch.setattr(QInputDialog, "getText", lambda *a, **k: ("", True))
     w.edit_caption(1)
     assert path not in w.project.captions
+
+
+def test_lock_cell_keeps_place_on_reroll(app, win, photo_dir):
+    w = win
+    open_and_fill(app, w, photo_dir)
+    w.canvas.select(2)
+    w.toggle_lock_selected()
+    path = w.project.cells[2].path
+    rect = w.project.cells[2].rect.to_list()
+    assert path in w.project.locked
+    w.canvas.viewport().repaint()  # padlock badge
+    for _ in range(3):
+        w.reroll()
+        wait(app, layout_ready(w))
+        cell = next(c for c in w.project.cells if c.path == path)
+        assert cell.rect.to_list() == pytest.approx(rect, abs=1e-3)
+    w.kind_combo.setCurrentIndex(w.kind_combo.findData("grid"))
+    w._on_kind(0)
+    wait(app, layout_ready(w))
+    cell = next(c for c in w.project.cells if c.path == path)
+    assert cell.rect.to_list() == pytest.approx(rect, abs=1e-3)
+    w.unlock_all()
+    assert not w.project.locked
+    w.undo.undo()
+    assert w.project.locked == {path}

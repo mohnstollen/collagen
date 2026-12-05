@@ -34,6 +34,7 @@ class Project:
     cells: list[ProjectCell] = field(default_factory=list)
     crops: dict[Path, Crop] = field(default_factory=dict)
     captions: dict[Path, str] = field(default_factory=dict)  # polaroid captions
+    locked: set[Path] = field(default_factory=set)  # photos whose cell keeps its place
     layout_kind: str = "auto"
     layout_label: str = ""
     frame: str = "plain"  # of the applied layout
@@ -78,6 +79,7 @@ class Project:
         self.photos = [p for p in self.photos if p not in gone]
         self.excluded -= gone
         self.focus -= gone
+        self.locked -= gone
         for p in gone:
             self.crops.pop(p, None)
             self.captions.pop(p, None)
@@ -112,8 +114,23 @@ class Project:
             max_angle=self.max_angle,
             columns=(self.columns or None) if self.layout_kind == "grid" else None,
             faces=[faces.get(p, []) for p in paths] if faces and self.style.smart_crop else None,
+            fixed=self.fixed_cells(paths),
         )
         return req, paths
+
+    def fixed_cells(self, paths: list[Path]) -> list:
+        """Locked cells that still fit the page: (index into ``paths``, rect, angle)."""
+        if not self.locked:
+            return []
+        a = content_area(self.profile, self.style)
+        index = {p: i for i, p in enumerate(paths)}
+        out = []
+        for c in self.cells:
+            r = c.rect
+            inside = r.x >= a.x - 0.5 and r.y >= a.y - 0.5 and r.x + r.w <= a.x + a.w + 0.5 and r.y + r.h <= a.y + a.h + 0.5
+            if c.path in self.locked and c.path in index and inside:
+                out.append((index[c.path], r, c.angle))
+        return out
 
     def crop_for(self, path: Path, cell_aspect: float, info: PhotoInfo | None, faces: list | None = None) -> Crop:
         """The crop actually shown: the one set by hand, else the smart crop around
@@ -169,6 +186,7 @@ class Project:
 
     def apply_layout(self, layout: Layout, paths: list[Path]) -> None:
         self.cells = [ProjectCell(c.rect, paths[c.photo], c.angle) for c in layout.cells]
+        self.locked &= {c.path for c in self.cells}
         self.layout_label = layout.label
         self.frame = layout.frame
         self.shape = layout.shape
@@ -203,7 +221,15 @@ class Project:
     def swap_cells(self, a: int, b: int) -> None:
         if a == b:
             return
-        self.cells[a].path, self.cells[b].path = self.cells[b].path, self.cells[a].path
+        pa, pb = self.cells[a].path, self.cells[b].path
+        la, lb = pa in self.locked, pb in self.locked
+        self.cells[a].path, self.cells[b].path = pb, pa
+        # a lock belongs to the place, not to the photo
+        self.locked -= {pa, pb}
+        if la:
+            self.locked.add(pb)
+        if lb:
+            self.locked.add(pa)
 
     def place_photo(self, cell_index: int, path: Path) -> None:
         """Put a photo into a cell. If it is already used elsewhere the two swap;
@@ -216,6 +242,9 @@ class Project:
         self.cells[cell_index].path = path
         self.excluded.discard(path)
         self.excluded.add(old)
+        if old in self.locked:  # the lock belongs to the place
+            self.locked.discard(old)
+            self.locked.add(path)
 
     # ------------------------------------------------------------ files
     def missing_files(self) -> list[Path]:
@@ -240,6 +269,7 @@ class Project:
         self.photos = [m(p) for p in self.photos]
         self.excluded = {m(p) for p in self.excluded}
         self.focus = {m(p) for p in self.focus}
+        self.locked = {m(p) for p in self.locked}
         self.crops = {m(p): c for p, c in self.crops.items()}
         self.captions = {m(p): t for p, t in self.captions.items()}
         for c in self.cells:
@@ -262,6 +292,7 @@ class Project:
             "photos": [rel(p) for p in self.photos],
             "excluded": sorted(rel(p) for p in self.excluded),
             "focus": sorted(rel(p) for p in self.focus),
+            "locked": sorted(rel(p) for p in self.locked),
             "cells": [{"rect": c.rect.to_list(), "photo": rel(c.path), "angle": round(c.angle, 3)} for c in self.cells],
             "crops": {rel(p): [c.zoom, c.cx, c.cy] for p, c in self.crops.items()},
             "captions": {rel(p): t for p, t in self.captions.items() if t},
@@ -301,6 +332,7 @@ class Project:
             photos=[ab(s) for s in d.get("photos", [])],
             excluded={ab(s) for s in d.get("excluded", [])},
             focus={ab(s) for s in d.get("focus", [])},
+            locked={ab(s) for s in d.get("locked", [])},
             cells=[
                 ProjectCell(Rect.from_list(c["rect"]), ab(c["photo"]), float(c.get("angle", 0.0)))
                 for c in d.get("cells", [])
