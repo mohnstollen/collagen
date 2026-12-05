@@ -1,6 +1,6 @@
 # Collage-Tool für Linux – Anforderungen
 
-Stand: 05.12.2026 · Status: Entwurf v2 (Entscheidungen aus Abschnitt 15 eingearbeitet)
+Stand: 05.12.2026 · Status: Entwurf v3 (eigene Auswahl per Ordner ergänzt)
 
 ## 1. Ziel
 
@@ -52,7 +52,7 @@ Ein Linux-taugliches Tool, das aus per Drag & Drop abgelegten Fotos automatisch 
   Herleitung: Das Auge löst etwa 1 Bogenminute auf, das entspricht rund `3438 / Abstand in Zoll` dpi: 50 cm → ca. 175 dpi, 70 cm → ca. 125 dpi, 1 m → ca. 87 dpi.
 - Gesamtstatus der Collage (das schlechteste Foto bestimmt die Ampel)
 - Auto-Layout berücksichtigt die Auflösung: hochauflösende Fotos bekommen bevorzugt die großen Felder
-- Zusätzlich zur Pixelzahl die **gemessene Schärfe** (siehe 3.1) einbeziehen: ein leicht unscharfes Foto im größten Feld ebenfalls kennzeichnen
+- Zusätzlich zur Pixelzahl die **gemessene Schärfe** (siehe 3.2) einbeziehen: ein leicht unscharfes Foto im größten Feld ebenfalls kennzeichnen
 - Hinweis bei typischen „Kleinbildern“: WhatsApp-/Messenger-Bilder (~1600 px lange Kante), Vorschaubilder aus Cloud-Downloads, Screenshots
 - Kein stilles Hochskalieren. Optional: **KI-Upscaling** (z. B. Real-ESRGAN, lokal) als bewusste Aktion mit Kennzeichnung
 - Funktion **„Druckprobe“**: Ausschnitt der Collage in Originalgröße (100 %) als A4-Seite exportieren, um ihn auf dem Heimdrucker zu prüfen
@@ -76,7 +76,23 @@ Ein Linux-taugliches Tool, das aus per Drag & Drop abgelegten Fotos automatisch 
 | Muss-Fotos | Fotos festpinnen, damit die Auto-Auswahl sie nie verwirft |
 | Ausschließen | Fotos als „nie verwenden“ markieren |
 
-### 3.1 Automatische Vorauswahl (z. B. 5–7 aus 100)
+### 3.1 Weg A: Eigene Auswahl (Ordner mit vorsortierten Fotos)
+
+Der Nutzer sucht die Fotos selbst aus, z. B. in **gThumb**, und kopiert die passenden in einen eigenen Ordner (etwa `~/Bilder/Collage_Januar/`). Diesen Ordner übergibt er an das Collagen-Tool. Das Tool trifft dann **keine eigene Auswahl**, sondern verwendet alle Fotos aus dem Ordner.
+
+- **Übergabe des Ordners**
+  - Ordner per Drag & Drop ins Fenster ziehen oder über den Dateidialog öffnen
+  - Start über die Kommandozeile: `collagen ~/Bilder/Collage_Januar/` (auch einzelne Dateien als Argumente)
+  - Eintrag im Menü „Öffnen mit“ (`.desktop`-Datei mit passenden MIME-Typen). Damit geht auch der Weg ohne Kopieren: Fotos in gThumb markieren und direkt an das Tool übergeben
+- **Verhalten nach dem Import**
+  - Alle Fotos kommen sofort ins Layout; das Auto-Layout schlägt eine passende Anordnung für genau diese Anzahl vor
+  - Reihenfolge wählbar: nach Aufnahmedatum (EXIF), nach Dateiname oder nach Kopierreihenfolge (Änderungszeit)
+  - Bei sehr vielen Fotos (mehr als das Layout sinnvoll fasst, z. B. > 30) Hinweis mit der Wahl „alle verwenden“ oder „automatische Vorauswahl (3.2) zuschalten“
+- **Ordner beobachten:** Kopiert der Nutzer später weitere Fotos in den Ordner oder löscht welche, bemerkt das Tool das und bietet an, das Layout zu aktualisieren (bestehende manuelle Anpassungen bleiben erhalten)
+- **Qualitätsprüfung nur als Hinweis:** Auflösungs-Ampel (2.3) sowie optional Hinweise auf Unschärfe oder Dubletten werden angezeigt, aber kein Foto wird automatisch entfernt
+- **Kopien als Originale:** Das Projekt verweist auf die Dateien im Auswahlordner. Hinweis an den Nutzer: Kopieren ändert die Bilddaten nicht, die EXIF-Daten (Aufnahmedatum, Drehung, Farbprofil) bleiben erhalten
+
+### 3.2 Weg B: Automatische Vorauswahl (z. B. 5–7 aus 100)
 
 Die Vorauswahl ist eine Pipeline aus messbaren Kriterien. Sie sortiert zuverlässig schlechte Fotos und Dubletten aus. Welches von mehreren guten Fotos das „schönste“ ist, kann sie nur grob schätzen. Deshalb liefert sie immer einen Vorschlag mit Ersatzkandidaten.
 
@@ -160,7 +176,7 @@ Die Vorauswahl ist eine Pipeline aus messbaren Kriterien. Sie sortiert zuverläs
 ## 5. Bildbearbeitung (pro Foto, nicht-destruktiv)
 
 - Bildausschnitt im Feld: **Zoomen und Verschieben** per Maus bzw. Mausrad
-- **Smart Crop:** Gesichtserkennung und Motiverkennung (Saliency), damit Gesichter nicht angeschnitten werden (nutzt dieselbe Gesichtserkennung wie 3.1)
+- **Smart Crop:** Gesichtserkennung und Motiverkennung (Saliency), damit Gesichter nicht angeschnitten werden (nutzt dieselbe Gesichtserkennung wie 3.2)
 - Zuschneiden, Drehen (90° und frei), Spiegeln
 - Helligkeit, Kontrast, Sättigung, Wärme, Schärfe
 - Filter: Schwarz-Weiß, Sepia, Vintage; optional **einheitlicher Filter für die ganze Collage**
@@ -206,7 +222,7 @@ Entscheidung: vorerst unwichtig, da der Kalender-Editor des Anbieters selbst Tex
 
 - **Kalenderprojekt** mit 13 Seiten (Deckblatt + Januar bis Dezember) in einer Übersicht
 - Fotos automatisch **nach Aufnahmemonat** (EXIF) oder nach Ordnernamen (`01_Januar` …) zuordnen
-- Automatische Vorauswahl (3.1) pro Monat ausführen
+- Pro Monat wahlweise eigene Auswahl (3.1, ein Ordner je Monat) oder automatische Vorauswahl (3.2)
 - Gemeinsames Format, gemeinsamer Stil, Layout pro Monat variierbar
 - Gesamtvorschau aller Monate nebeneinander (einheitliche Wirkung prüfen)
 - Prüfung, dass kein Foto doppelt im Kalender vorkommt (optional)
@@ -271,7 +287,7 @@ Entscheidung: vorerst unwichtig, da der Kalender-Editor des Anbieters selbst Tex
 
 | Priorität | Umfang |
 |---|---|
-| **MVP** | Formatangabe mm/px mit Profilen (vorbelegt nur Lidl A3 hoch, eigene Profile anlegbar), Drag & Drop, Auto-Layout Raster/Mosaik/Hauptbild, Zoomen und Verschieben im Feld, Abstände/Rahmen/Hintergrund, Auflösungs-Ampel, Sicherheitszonen, JPEG/PNG-Export in sRGB, Projekt speichern, Rückgängig, **Vorauswahl Stufe 1:** Fotopool nach Qualität sortieren, Dubletten/Serien zusammenfassen, Unscharfes und Fehlbelichtetes markieren |
+| **MVP** | Formatangabe mm/px mit Profilen (vorbelegt nur Lidl A3 hoch, eigene Profile anlegbar), Drag & Drop, **eigene Auswahl per Ordner (Weg A) inkl. Kommandozeilen-Start und „Öffnen mit“**, Auto-Layout Raster/Mosaik/Hauptbild, Zoomen und Verschieben im Feld, Abstände/Rahmen/Hintergrund, Auflösungs-Ampel, Sicherheitszonen, JPEG/PNG-Export in sRGB, Projekt speichern, Rückgängig, **Vorauswahl Stufe 1:** Fotopool nach Qualität sortieren, Dubletten/Serien zusammenfassen, Unscharfes und Fehlbelichtetes markieren |
 | **Version 2** | **Vorauswahl Stufe 2:** automatische Auswahl von N Fotos mit Abwechslung und Ersatzkandidaten; Polaroid, Kreuz und quer, Formen (Herz …), Smart Crop mit Gesichtserkennung, Kalender-Serienmodus mit Batch-Export |
 | **Später** | Text und Sticker, Zeichnen, Ebenen-Mischmodi, eigene Masken, KI-Upscaling, CLIP-Ähnlichkeit/Ästhetik-Bewertung, PDF/TIFF, Mockup-Vorschau, CLI |
 
@@ -286,6 +302,7 @@ Entscheidung: vorerst unwichtig, da der Kalender-Editor des Anbieters selbst Tex
 | Desktop-App oder Web-App? | **Desktop-App** (Python + PySide6) |
 | Weitere Anbieterprofile? | Vorerst keine; nur Lidl A3 hoch vorbelegt, eigene Profile anlegbar |
 | Mindestauflösung („rot“)? | Standard **< 120 dpi** rot, 120–199 gelb, ≥ 200 grün; konfigurierbar (Herleitung in 2.3) |
+| Auswahl selbst treffen? | **Ja, Weg A** (3.1): Fotos in gThumb aussuchen, in einen Ordner kopieren, Ordner an das Tool übergeben. Gehört zum MVP |
 | Vorauswahl im MVP? | Vorschlag: **Stufe 1** (Sortieren, Dubletten, Unschärfe) im MVP, **Stufe 2** (automatische Auswahl von N) in Version 2 |
 | Text und Sticker? | Vorerst unwichtig, nach „Später“ verschoben |
 
