@@ -1,6 +1,7 @@
-"""Command line: render a collage from a folder without the GUI.
+"""Command line without the GUI.
 
     collagen render ORDNER -o januar.jpg [--layout mosaic] [--seed 3] ...
+    collagen kalender HAUPTORDNER -o Export/ [--nach datum] ...
 """
 
 from __future__ import annotations
@@ -91,3 +92,65 @@ def main(argv: list[str]) -> int:
     report = export(args.output, profile, layout, photos, style=style, quality=args.quality, thresholds=th)
     print(report.text())
     return 0
+
+
+def build_calendar_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="collagen kalender",
+        description="Alle Kalenderseiten exportieren (00_Deckblatt.jpg, 01_Januar.jpg …): "
+        "aus einem Hauptordner mit einem Unterordner pro Seite, nach Aufnahmedatum, "
+        "oder aus einem gespeicherten Kalenderprojekt (.collagen).",
+    )
+    p.add_argument("input", type=Path, help="Hauptordner oder Kalenderprojekt (.collagen)")
+    p.add_argument("-o", "--output", type=Path, required=True, help="Zielordner")
+    p.add_argument("--nach", choices=("ordner", "datum"), default="ordner", help="Zuordnung der Fotos zu den Seiten")
+    p.add_argument("--jahr", type=int, default=0, help="bei --nach datum: nur Fotos aus diesem Jahr")
+    p.add_argument("--profile", default=None, help="Profilname (Standard: erstes Profil)")
+    p.add_argument("--layout", choices=("auto",) + KINDS, default="auto", help="Layout aller Seiten")
+    p.add_argument("--gap", type=float, default=3.0, help="Abstand zwischen Fotos in mm")
+    p.add_argument("--margin", type=float, default=0.0, help="Außenrand in mm")
+    p.add_argument("--background", default="#ffffff", help="Hintergrundfarbe")
+    p.add_argument("--quality", type=int, default=95)
+    return p
+
+
+def calendar_main(argv: list[str]) -> int:
+    from .core.calendar import Calendar, build_calendar, export_calendar, export_summary, load_document
+    from .core.project import FILE_SUFFIX, Project, read_infos
+
+    args = build_calendar_parser().parse_args(argv)
+    if args.input.suffix == FILE_SUFFIX:
+        doc = load_document(args.input)
+        if not isinstance(doc, Calendar):
+            print("Das Projekt ist kein Kalender. Für einzelne Collagen: collagen render", file=sys.stderr)
+            return 2
+        cal = doc
+        infos, failed = read_infos([p for p in cal.all_photos() if p.exists()])
+    elif args.input.is_dir():
+        store = ProfileStore()
+        profile = store.get(args.profile) if args.profile else store.list()[0]
+        if profile is None:
+            print(f"Profil nicht gefunden: {args.profile}", file=sys.stderr)
+            return 2
+        style = Style(gap_mm=args.gap, margin_mm=args.margin, background=Background(color=args.background),
+                      shadow=args.layout in ("scatter", "polaroid"))
+        template = Project(profile=profile, style=style, quality=args.quality)
+        imp = build_calendar(args.input, "folders" if args.nach == "ordner" else "date",
+                             template, args.jahr or None, use=True)
+        cal, infos, failed = imp.calendar, imp.infos, imp.failed
+        for page in cal.pages:
+            page.layout_kind = args.layout
+        if not imp.found:
+            print("Keine Fotos zugeordnet. Unterordner z. B. „01_Januar“ nennen oder --nach datum verwenden.",
+                  file=sys.stderr)
+            return 1
+    else:
+        print(f"Nicht gefunden: {args.input}", file=sys.stderr)
+        return 2
+    if failed:
+        print(f"{len(failed)} Dateien konnten nicht gelesen werden.", file=sys.stderr)
+    results = export_calendar(args.output, cal, infos,
+                              progress=lambda d, t: print(f"\rSeite {d}/{t} …", end="", file=sys.stderr, flush=True))
+    print(file=sys.stderr)
+    print(export_summary(results, args.output))
+    return 0 if all(r.report is not None for r in results) else 1

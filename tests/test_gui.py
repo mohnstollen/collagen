@@ -251,3 +251,121 @@ def test_quality_hints_in_pool(app, win, tmp_path):
     w._on_order(0)
     scores = [w.ratings[p].score for p in w.project.photos]
     assert scores == sorted(scores, reverse=True)
+
+
+def open_calendar(app, w, root, use=True):
+    from collagen.core.calendar import build_calendar
+
+    imp = build_calendar(root, "folders", w.project, None, use)
+    w._set_calendar(imp.calendar, imp.infos)
+    wait(app, lambda: not w._layout_running and w.layout_busy.text() == "")
+    return w.calendar
+
+
+def test_calendar_pages_shared_style_and_undo(app, win, calendar_dir):
+    w = win
+    cal = open_calendar(app, w, calendar_dir)
+    assert w.page_bar.isVisible() and w.g_cal.isVisible()
+    assert [len(p.cells) for p in cal.pages[:5]] == [3, 4, 4, 3, 0]
+    assert "Deckblatt" in w.windowTitle()
+
+    # switch pages via the page bar
+    w.page_bar.pageChosen.emit(2)
+    assert w.project is cal.pages[2] and cal.current == 2
+    assert "Februar" in w.windowTitle() and "Februar" in w.pool_dock.windowTitle()
+    assert len(w.canvas._cells) == 4
+    # the photo that is also in January is reported
+    assert w.page_warn.isVisible() and "doppelt.jpg" in w.page_warn.text()
+    w.chk_dupes.setChecked(False)
+    assert not w.page_warn.isVisible() and not cal.check_duplicates
+    w.chk_dupes.setChecked(True)
+
+    # a style change applies to every page; other pages are laid out anew when shown
+    w.margin.setValue(10.0)
+    wait(app, layout_ready(w))
+    assert all(p.style.margin_mm == 10.0 for p in cal.pages)
+    assert cal.pages[1].needs_relayout()
+    w.step_page(-1)
+    assert cal.current == 1
+    wait(app, lambda: not w._layout_running and not w.project.needs_relayout())
+    assert min(c.rect.x for c in w.project.cells) >= 10 - 1e-6
+
+    # layout kind is per page
+    w.kind_combo.setCurrentIndex(w.kind_combo.findData("polaroid"))
+    w._on_kind(0)
+    wait(app, layout_ready(w))
+    assert cal.pages[1].layout_kind == "polaroid" and cal.pages[2].layout_kind == "auto"
+
+    # undo on another page jumps back to the page of the change
+    w._remove_cell(0)
+    wait(app, layout_ready(w))
+    assert len(cal.pages[1].cells) == 3
+    w.show_page(3)
+    w.undo.undo()
+    assert w.calendar.current == 1 and len(w.project.cells) == 4
+
+    # photos dragged onto another page are used there too
+    w.show_page(3)
+    jan_photo = w.calendar.pages[1].photos[0]
+    w._photos_to_page([w.project.photos[0]], 4)
+    assert len(w.calendar.pages[4].cells) == 1 and w.calendar.current == 3
+    assert jan_photo in w.calendar.pages[1].photos
+
+
+def test_calendar_folder_for_empty_page_save_and_export(app, win, calendar_dir, photo_dir, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QFileDialog, QMessageBox
+
+    w = win
+    cal = open_calendar(app, w, calendar_dir, use=False)
+    assert all(not p.cells for p in cal.pages)
+    w.show_page(5)
+    assert not w.project.photos and w.empty_hint.isVisible() and "Mai" in w.empty_hint.text()
+    w.open_folder(photo_dir)  # in calendar mode the folder belongs to the current page
+    assert w.calendar is cal and cal.pages[5].watch_folder == photo_dir and len(cal.pages[5].photos) == 5
+    w.add_all_btn.click()
+    wait(app, layout_ready(w))
+    assert len(cal.pages[5].cells) == 5
+
+    # replacing the folder of a page with photos asks first
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.No)
+    w.open_folder(calendar_dir / "01_Januar")
+    assert cal.pages[5].watch_folder == photo_dir
+
+    path = tmp_path / "kalender.collagen"
+    w.project_path = path
+    assert w.save_project()
+    w.open_project(path)
+    wait(app, lambda: w.layout_busy.text() == "")
+    assert w.calendar is not None and w.calendar.current == 5 and len(w.project.cells) == 5
+    assert w.page_bar.isVisible()
+
+    out = tmp_path / "Export"
+    out.mkdir()
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *a, **k: str(out))
+    shown = []
+    monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: shown.append(a[2]))
+    w.export_calendar_dialog()
+    wait(app, lambda: bool(shown), timeout=120)
+    assert sorted(p.name for p in out.iterdir()) == ["05_Mai.jpg"]
+    assert "05_Mai" in shown[0] and "Januar" in shown[0]  # empty pages are listed
+
+    # back to a single collage
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Discard)
+    w.new_project()
+    assert w.calendar is None and not w.page_bar.isVisible()
+
+
+def test_new_calendar_dialog(app, win, calendar_dir, monkeypatch):
+    from collagen.gui.calendarui import NewCalendarDialog
+
+    dlg = NewCalendarDialog(str(calendar_dir.parent))
+    dlg.folder.setText(str(calendar_dir))
+    assert "Januar (01_Januar)" in dlg.preview.text() and "März (03 März)" in dlg.preview.text()
+    dlg.by_date.setChecked(True)
+    assert dlg.mode() == "date" and dlg.year.isEnabled()
+
+    monkeypatch.setattr(NewCalendarDialog, "exec", lambda self: (self.folder.setText(str(calendar_dir)),
+                                                                 self.use.setChecked(True), 1)[-1])
+    win.new_calendar()
+    wait(app, lambda: not win._layout_running and win.layout_busy.text() == "")
+    assert win.calendar is not None and len(win.calendar.pages[1].cells) == 4

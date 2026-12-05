@@ -335,6 +335,7 @@ Entscheidung: vorerst unwichtig, da der Kalender-Editor des Anbieters selbst Tex
 | Export | JPEG (Qualität, 4:4:4) und PNG in exakter Pixelgröße, sRGB-ICC eingebettet, dpi-Metadaten, Exportbericht |
 | Projekt | `*.collagen` (JSON, relative Pfade), fehlende Dateien neu verknüpfen |
 | Vorauswahl Stufe 1 | Schärfe, Belichtung, Serien/Dubletten (pHash + Aufnahmezeit), Qualitätswert, Sortierung, „Serien zusammenfassen“, Sammelaktionen; Analyse im Hintergrund mit Cache |
-| CLI | `collagen.sh render ORDNER -o datei.jpg` |
+| Kalender-Serienmodus | 13 Seiten (Deckblatt, Januar–Dezember) in einer Projektdatei; Zuordnung über Unterordner (`01_Januar`, `Januar`, `2027-03` …) oder Aufnahmedatum (optional Jahr); gemeinsames Format, Gestaltung, Ampel und Exportqualität, Layout pro Seite; Seitenleiste mit Vorschau, Ampel und Doppelt-Warnung; Gesamtvorschau; Fotos per Drag & Drop auf andere Seiten; Warnung bei doppelten Fotos (abschaltbar); Batch-Export `00_Deckblatt.jpg` … mit Bericht; Seiten werden nach Format-/Abstandsänderungen automatisch neu angeordnet; Rückgängig über Seiten hinweg |
+| CLI | `collagen.sh render ORDNER -o datei.jpg`, `collagen.sh kalender HAUPTORDNER -o EXPORTORDNER` |
 
 **Noch nicht umgesetzt (bewusst nach dem MVP):** Felder sperren und Rest neu verteilen, automatisches Speichern, Zoomstufe „100 % Druckgröße“ und Druckprobe, maximale Dateigröße beim Export, eigener Hell/Dunkel-Umschalter (die App folgt dem Desktop-Design), Polaroid-Beschriftung und Klebeband-Deko, eigene Formen (SVG/PNG), Fotos frei drehen und verschieben, alles aus Version 2 und „Später“.

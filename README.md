@@ -58,6 +58,34 @@ git -C ~/collagen pull
 Ohne Kopieren: Fotos in gThumb markieren → Rechtsklick → **Öffnen mit → Collagen**
 (nach `install-desktop.sh`). So übergebene Fotos kommen direkt in die Collage.
 
+### Kalender (13 Seiten)
+
+**Datei → Neuer Kalender …** (Strg+Umschalt+N) legt einen Kalender mit Deckblatt und Januar bis
+Dezember an. Format, Gestaltung und Ampel gelten für alle Seiten; die Layout-Art wählst du pro Seite.
+
+Am einfachsten mit einem Hauptordner und einem Unterordner pro Seite:
+
+```
+Kalender_2027/
+├── 00_Deckblatt/
+├── 01_Januar/
+├── 02_Februar/
+└── …
+```
+
+Erkannt werden auch Namen wie `Januar`, `1 Jan`, `2027-03` oder `Titel`. Alternativ sortiert
+Collagen alle Fotos eines Ordners **nach Aufnahmedatum** in die Monate (optional nur ein Jahr).
+Ohne Ordner entsteht ein leerer Kalender; **Datei → Ordner öffnen …** weist dann der gerade
+gezeigten Seite einen Ordner zu.
+
+- **Seitenleiste** über der Collage: Seite anklicken oder Strg+Bild auf / Strg+Bild ab.
+  Punkt = Ampel der Seite, ⚠ = Foto kommt auf mehreren Seiten vor.
+- Fotos aus dem Fotopool auf eine andere Seite in der Leiste ziehen: dort zusätzlich verwenden.
+- **Gesamtvorschau** (Strg+G): alle Seiten nebeneinander, Doppelklick öffnet eine Seite.
+- **Kalender exportieren …** (Strg+Umschalt+E): alle Seiten mit Fotos als `00_Deckblatt.jpg`,
+  `01_Januar.jpg` … in einen Ordner. „Exportieren …“ exportiert nur die aktuelle Seite.
+- „Doppelte Fotos melden“ lässt sich in der Gruppe *Kalender* abschalten.
+
 ### Bedienung
 
 | Aktion | So geht's |
@@ -128,6 +156,12 @@ Eigene Profile liegen in `~/.config/collagen/profiles/` und lassen sich im- und 
 ```
 
 `--help` zeigt alle Optionen (Layout, Variante, Form, Text, Drehung, Schatten, Abstand, Rand, Rahmen, Hintergrund, Profil).
+
+Ganzer Kalender ohne Oberfläche (aus Unterordnern, nach Datum oder aus einem gespeicherten Kalenderprojekt):
+
+```bash
+~/collagen/collagen.sh kalender ~/Bilder/Kalender_2027 -o ~/Bilder/Kalender_2027/Export
+```
 
 ## Entwicklung
 

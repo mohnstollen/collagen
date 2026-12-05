@@ -40,6 +40,8 @@ class Project:
     shape_box: Rect | None = None
     shape_spec: ShapeSpec = field(default_factory=ShapeSpec)  # chosen for "Form"
     max_angle: float = 10.0
+    columns: int = 0  # fixed column count for the grid, 0 = automatic
+    layout_key: list | None = None  # page geometry the cells were computed for
     seed: int = 0
     variant: int = 0
     order: str = "date"
@@ -106,8 +108,49 @@ class Project:
             keep_order=self.keep_order,
             shape=self.shape_spec,
             max_angle=self.max_angle,
+            columns=(self.columns or None) if self.layout_kind == "grid" else None,
         )
         return req, paths
+
+    def geometry_key(self) -> list:
+        """What the cell positions depend on besides the photos: page size, zones,
+        margin and gap. Used to notice that a calendar page needs a new layout
+        after the shared format or style changed."""
+        a = content_area(self.profile, self.style)
+        zones = [[z.kind, round(z.x, 2), round(z.y, 2), round(z.w, 2), round(z.h, 2)] for z in self.profile.zones]
+        return [[round(a.x, 2), round(a.y, 2), round(a.w, 2), round(a.h, 2)], round(self.style.gap_mm, 2), zones]
+
+    def needs_relayout(self) -> bool:
+        """True if the cells no longer fit the page geometry, or photos are meant
+        for the collage but no layout exists yet."""
+        if not self.cells:
+            return bool(self.active_photos())
+        return self.layout_key is not None and self.layout_key != self.geometry_key()
+
+    def cell_dpis(self, infos: dict[Path, PhotoInfo]) -> list[float]:
+        """Effective print resolution of every cell whose photo is known."""
+        from .layout import cell_dpi
+
+        out = []
+        for c in self.cells:
+            info = infos.get(c.path)
+            if info is not None:
+                zoom = self.crops[c.path].zoom if c.path in self.crops else 1.0
+                out.append(cell_dpi(info.width, info.height, c.rect, self.style.border_mm, zoom, frame=self.frame))
+        return out
+
+    def relayout(self, infos: dict[Path, PhotoInfo]) -> None:
+        """Recompute the cells synchronously with the stored kind, seed and variant."""
+        from .layout import suggest
+
+        req, paths = self.layout_request(infos)
+        if not paths:
+            self.cells = []
+            return
+        layouts = suggest(req, self.layout_kind, self.seed, 8)
+        if layouts:
+            self.variant = min(self.variant, len(layouts) - 1)
+            self.apply_layout(layouts[self.variant], paths)
 
     def apply_layout(self, layout: Layout, paths: list[Path]) -> None:
         self.cells = [ProjectCell(c.rect, paths[c.photo], c.angle) for c in layout.cells]
@@ -115,6 +158,7 @@ class Project:
         self.frame = layout.frame
         self.shape = layout.shape
         self.shape_box = layout.shape_box
+        self.layout_key = self.geometry_key()
 
     def render_inputs(self, infos: dict[Path, PhotoInfo]) -> tuple[Layout, list[PhotoInfo], dict[int, Crop]]:
         """Translate the project into arguments for :func:`render.render`."""
@@ -206,6 +250,8 @@ class Project:
                 "shape_box": self.shape_box.to_list() if self.shape_box else None,
                 "shape_spec": self.shape_spec.to_dict(),
                 "max_angle": self.max_angle,
+                "columns": self.columns,
+                "layout_key": self.layout_key,
             },
             "watch_folder": rel(self.watch_folder) if self.watch_folder else None,
             "thresholds": {"green": self.thresholds.green, "yellow": self.thresholds.yellow},
@@ -244,6 +290,8 @@ class Project:
             shape_box=Rect.from_list(lay["shape_box"]) if lay.get("shape_box") else None,
             shape_spec=ShapeSpec.from_dict(lay.get("shape_spec")) or ShapeSpec(),
             max_angle=float(lay.get("max_angle", 10.0)),
+            columns=int(lay.get("columns", 0)),
+            layout_key=lay.get("layout_key"),
             watch_folder=ab(d["watch_folder"]) if d.get("watch_folder") else None,
             thresholds=Thresholds(float(th.get("green", 200)), float(th.get("yellow", 120))),
             quality=int(d.get("export", {}).get("quality", 95)),

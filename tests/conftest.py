@@ -51,3 +51,21 @@ def photo_dir(tmp_path):
     make_photo(d / "d_whatsapp.jpg", (1600, 1200), (200, 200, 80), date="2026:01:03 18:00:00")
     make_photo(d / "e_hoch.png", (1800, 2400), (160, 80, 160))
     return d
+
+
+@pytest.fixture
+def calendar_dir(tmp_path):
+    """Main folder with one subfolder per page (some months empty) and a photo
+    that is used in two months."""
+    root = tmp_path / "Kalender_2027"
+    colors = [(180, 90, 60), (60, 120, 180), (90, 160, 90), (200, 200, 80), (160, 80, 160)]
+    for page, name in ((0, "00_Deckblatt"), (1, "01_Januar"), (2, "Februar"), (3, "03 März")):
+        d = root / name
+        d.mkdir(parents=True)
+        for k in range(3):
+            size = (1600, 1200) if (page + k) % 2 else (1200, 1600)
+            make_photo(d / f"p{page}_{k}.jpg", size, colors[(page + k) % 5], date=f"2027:{max(page, 1):02d}:{k + 1:02d} 10:00:00")
+    make_photo(root / "01_Januar" / "doppelt.jpg", (1600, 1200), (20, 20, 20))
+    make_photo(root / "Februar" / "doppelt.jpg", (1600, 1200), (20, 20, 20))
+    (root / "Notizen").mkdir()
+    return root

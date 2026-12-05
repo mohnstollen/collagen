@@ -5,17 +5,12 @@ from __future__ import annotations
 from copy import deepcopy
 from pathlib import Path
 
-from PySide6.QtCore import QFileSystemWatcher, QPointF, QRectF, QSettings, QSize, Qt, QTimer
+from PySide6.QtCore import QFileSystemWatcher, QSettings, QSize, Qt, QTimer
 from PySide6.QtGui import (
     QAction,
     QColor,
     QIcon,
     QKeySequence,
-    QPainter,
-    QPainterPath,
-    QPen,
-    QPixmap,
-    QPolygonF,
     QUndoCommand,
     QUndoStack,
 )
@@ -46,17 +41,29 @@ from PySide6.QtWidgets import (
 
 from .. import __version__
 from ..core.analysis import AnalysisCache, assess, measure_many
-from ..core.layout import FREE_KINDS, KIND_LABELS, KINDS, POLAROID_SIDE, POLAROID_TOP, Layout, suggest
-from ..core.shapes import SHAPES, ShapeSpec, rings_in_box
+from ..core.calendar import (
+    PAGE_COUNT,
+    PAGE_NAMES,
+    Calendar,
+    build_calendar,
+    export_calendar,
+    export_summary,
+    load_document,
+    page_stem,
+)
+from ..core.layout import FREE_KINDS, KIND_LABELS, KINDS, Layout, suggest
+from ..core.shapes import SHAPES, ShapeSpec
 from ..core.photos import expand_paths, scan_folder
 from ..core.profiles import ProfileStore
 from ..core.project import FILE_SUFFIX, Project, read_infos
 from ..core.render import Crop, export
+from .calendarui import NewCalendarDialog, OverviewDialog, PageBar
 from .canvas import STATUS_COLORS, STATUS_LABELS, CanvasView
 from .pool import PhotoPool
 from .profiledialog import ProfileDialog
 from .theme import muted_style, warn_color
 from .proxies import ProxyCache
+from .thumbs import layout_pixmap
 from .workers import run_async
 
 APP_TITLE = "Collagen"
@@ -120,7 +127,9 @@ class MainWindow(QMainWindow):
         self.settings = QSettings("collagen", "collagen")
         self.store = ProfileStore()
         self.proxies = ProxyCache(self)
+        self.thumbs = ProxyCache(self, size=320, max_bytes=200_000_000)  # page previews
         self.project = Project()
+        self.calendar: Calendar | None = None
         last_profile = self.settings.value("profile", "")
         p = self.store.get(last_profile) if last_profile else None
         if p:
@@ -138,6 +147,7 @@ class MainWindow(QMainWindow):
         self.suggestions: list[Layout] = []
         self.suggestion_paths: list[Path] = []
         self._layout_gen = 0
+        self._layout_running = False
         self._pending_cmd: SnapshotCommand | None = None
         self._ignored_files: set[Path] = set()
         self._watcher = QFileSystemWatcher(self)
@@ -152,6 +162,7 @@ class MainWindow(QMainWindow):
 
         self.canvas = CanvasView(self.proxies)
         self.pool = PhotoPool(self.proxies)
+        self.page_bar = PageBar(self.thumbs)
         self._build_ui()
         self._build_menus()
         self._connect()
@@ -180,7 +191,14 @@ class MainWindow(QMainWindow):
         cl = QVBoxLayout(centre)
         cl.setContentsMargins(0, 0, 0, 0)
         cl.setSpacing(0)
+        cl.addWidget(self.page_bar)
+        self.page_warn = QLabel()
+        self.page_warn.setWordWrap(True)
+        self.page_warn.setContentsMargins(8, 3, 8, 3)
+        cl.addWidget(self.page_warn)
         cl.addWidget(self.canvas, 1)
+        self.page_bar.hide()
+        self.page_warn.hide()
         self.setCentralWidget(centre)
         self.empty_hint.setParent(self.canvas)
 
@@ -216,6 +234,7 @@ class MainWindow(QMainWindow):
         self.pool_hint.setWordWrap(True)
         pl.addWidget(self.pool_hint)
         dock_l = QDockWidget("Fotopool", self)
+        self.pool_dock = dock_l
         dock_l.setObjectName("pool")
         dock_l.setWidget(pool_box)
         dock_l.setFeatures(QDockWidget.DockWidgetFeature.DockWidgetMovable)
@@ -225,6 +244,33 @@ class MainWindow(QMainWindow):
         # right: settings
         panel = QWidget()
         rl = QVBoxLayout(panel)
+
+        self.g_cal = QGroupBox("Kalender")
+        kf = QVBoxLayout(self.g_cal)
+        nav = QHBoxLayout()
+        self.prev_btn = QPushButton("◀")
+        self.next_btn = QPushButton("▶")
+        for b in (self.prev_btn, self.next_btn):
+            b.setFixedWidth(36)
+        self.prev_btn.setToolTip("Vorherige Seite (Strg+Bild auf)")
+        self.next_btn.setToolTip("Nächste Seite (Strg+Bild ab)")
+        self.page_label = QLabel()
+        self.page_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        nav.addWidget(self.prev_btn)
+        nav.addWidget(self.page_label, 1)
+        nav.addWidget(self.next_btn)
+        kf.addLayout(nav)
+        self.chk_dupes = QCheckBox("Doppelte Fotos melden")
+        self.chk_dupes.setToolTip("Warnen, wenn ein Foto auf mehreren Seiten vorkommt")
+        kf.addWidget(self.chk_dupes)
+        crow2 = QHBoxLayout()
+        self.overview_btn = QPushButton("Gesamtvorschau")
+        self.cal_export_btn = QPushButton("Kalender exportieren …")
+        crow2.addWidget(self.overview_btn)
+        crow2.addWidget(self.cal_export_btn)
+        kf.addLayout(crow2)
+        rl.addWidget(self.g_cal)
+        self.g_cal.hide()
 
         g_fmt = QGroupBox("Format")
         f = QFormLayout(g_fmt)
@@ -384,6 +430,7 @@ class MainWindow(QMainWindow):
 
         m = self.menuBar().addMenu("&Datei")
         act(m, "Neues Projekt", self.new_project, QKeySequence.StandardKey.New)
+        act(m, "Neuer Kalender …", self.new_calendar, "Ctrl+Shift+N")
         act(m, "Ordner öffnen …", self.open_folder_dialog, "Ctrl+O")
         act(m, "Fotos hinzufügen …", self.add_photos_dialog, "Ctrl+I")
         m.addSeparator()
@@ -393,6 +440,7 @@ class MainWindow(QMainWindow):
         act(m, "Fehlende Dateien neu verknüpfen …", self.relink_dialog)
         m.addSeparator()
         act(m, "Exportieren …", self.export_dialog, "Ctrl+E")
+        self.act_cal_export = act(m, "Kalender exportieren (alle Seiten) …", self.export_calendar_dialog, "Ctrl+Shift+E")
         m.addSeparator()
         act(m, "Beenden", self.close, QKeySequence.StandardKey.Quit)
 
@@ -419,6 +467,10 @@ class MainWindow(QMainWindow):
             a.toggled.connect(chk.setChecked)
             chk.toggled.connect(a.setChecked)
             m.addAction(a)
+        m.addSeparator()
+        self.act_overview = act(m, "Gesamtvorschau (Kalender)", self.show_overview, "Ctrl+G")
+        self.act_prev = act(m, "Vorherige Seite", lambda: self.step_page(-1), "Ctrl+PgUp")
+        self.act_next = act(m, "Nächste Seite", lambda: self.step_page(1), "Ctrl+PgDown")
 
         m = self.menuBar().addMenu("&Hilfe")
         act(m, "Über Collagen", self.about)
@@ -474,15 +526,32 @@ class MainWindow(QMainWindow):
         self.quality.valueChanged.connect(lambda v: self.change("JPEG-Qualität", lambda: setattr(self.project, "quality", v), MERGE_QUALITY))
         self.export_btn.clicked.connect(self.export_dialog)
         self.add_all_btn.clicked.connect(lambda: self.add_to_collage(list(self.project.photos)))
+        self.page_bar.pageChosen.connect(self.show_page)
+        self.page_bar.photosToPage.connect(self._photos_to_page)
+        self.prev_btn.clicked.connect(lambda: self.step_page(-1))
+        self.next_btn.clicked.connect(lambda: self.step_page(1))
+        self.overview_btn.clicked.connect(self.show_overview)
+        self.cal_export_btn.clicked.connect(self.export_calendar_dialog)
+        self.chk_dupes.toggled.connect(self._on_check_dupes)
         self.clear_btn.clicked.connect(lambda: self.remove_from_collage(list(self.project.active_photos())))
 
     # ================================================================ state / undo
     def state(self) -> dict:
+        if self.calendar is not None:
+            return self.calendar.to_dict()
         return self.project.to_dict()
 
     def restore_state(self, state: dict) -> None:
-        self.project = Project.from_dict(deepcopy(state))
-        missing = [p for p in self.project.photos if p not in self.infos]
+        state = deepcopy(state)
+        self._layout_gen += 1  # results for the replaced state are stale
+        self._layout_running = False
+        if state.get("calendar"):
+            self.calendar = Calendar.from_dict(state)
+            self.project = self.calendar.page
+        else:
+            self.calendar = None
+            self.project = Project.from_dict(state)
+        missing = [p for p in self._all_photos() if p not in self.infos]
         if missing:
             infos, _ = read_infos(missing)
             self.infos.update(infos)
@@ -495,6 +564,8 @@ class MainWindow(QMainWindow):
     def change(self, text: str, fn, merge_id: int = -1, relayout: bool = False, refresh: bool = True) -> None:
         before = self.state()
         fn()
+        if self.calendar is not None:  # format and style are the same on every page
+            self.calendar.share_from(self.project)
         cmd = SnapshotCommand(self, text, before, self.state(), merge_id)
         self.undo.push(cmd)
         if relayout:
@@ -520,12 +591,12 @@ class MainWindow(QMainWindow):
         if not paths:
             self.project.cells = []
             self.suggestions, self.suggestion_paths = [], []
+            self._layout_running = False
             self._finish_layout()
             return
         self.layout_busy.setText("Berechne Vorschläge …")
+        self._layout_running = apply
         kind, seed = self.project.layout_kind, self.project.seed
-        if kind == "grid":
-            req.columns = self.columns_spin.value() or None
         run_async(
             suggest,
             req,
@@ -539,6 +610,7 @@ class MainWindow(QMainWindow):
     def _on_layouts(self, gen: int, layouts: list[Layout], paths: list[Path], keep_variant: bool, apply: bool) -> None:
         if gen != self._layout_gen:
             return
+        self._layout_running = False
         self.suggestions, self.suggestion_paths = layouts, paths
         if not apply:
             self.layout_busy.setText("")
@@ -608,9 +680,15 @@ class MainWindow(QMainWindow):
         self.change("Drehung", lambda: setattr(self.project, "max_angle", float(v)), MERGE_ANGLE + 100,
                     relayout=self.project.layout_kind in FREE_KINDS)
 
-    def _on_columns(self, _v: int) -> None:
-        if self.project.layout_kind == "grid":
-            self.change("Spalten", lambda: setattr(self.project, "variant", 0), relayout=True)
+    def _on_columns(self, v: int) -> None:
+        if v == self.project.columns:
+            return
+
+        def fn():
+            self.project.columns = v
+            self.project.variant = 0
+
+        self.change("Spalten", fn, relayout=self.project.layout_kind == "grid")
 
     def _on_keep_order(self, v: bool) -> None:
         if v != self.project.keep_order:
@@ -723,8 +801,9 @@ class MainWindow(QMainWindow):
         self._fill_profiles()
 
     # ================================================================ photos
-    def _import(self, paths: list[Path], as_folder: Path | None = None, use: bool = False) -> None:
-        """Read photos into the pool. With ``use`` they also go into the collage."""
+    def _import(self, paths: list[Path], as_folder: Path | None = None, use: bool = False, replace: bool = False) -> None:
+        """Read photos into the pool. With ``use`` they also go into the collage;
+        with ``replace`` the photos the pool had before are dropped."""
         files = expand_paths(paths, recursive=as_folder is None)
         if as_folder is not None:
             files = scan_folder(as_folder)
@@ -739,14 +818,18 @@ class MainWindow(QMainWindow):
         self.infos.update(infos)
         good = [f for f in files if f in self.infos]
 
+        had_cells = bool(self.project.cells)
+
         def fn():
+            if replace:
+                self.project.remove_photos(list(self.project.photos))
             if as_folder is not None:
                 self.project.watch_folder = as_folder
             self.project.add_photos(good, self.infos, self._scores(), use=use)
             if use:
                 self.project.excluded.difference_update(good)
 
-        self.change("Fotos hinzufügen", fn, relayout=use)
+        self.change("Fotos hinzufügen", fn, relayout=use or (replace and had_cells))
         for p in good:
             self.proxies.request(p)
         self.analyze(good)
@@ -761,6 +844,9 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(msg, 8000)
 
     def open_folder(self, folder: Path) -> None:
+        if self.calendar is not None:  # the folder belongs to the current page
+            self.assign_folder(folder)
+            return
         if self.project.photos and not self._maybe_save():
             return
         self._new_project_state()
@@ -768,8 +854,25 @@ class MainWindow(QMainWindow):
         self._import([folder], as_folder=folder)
         self.undo.clear()
 
+    def assign_folder(self, folder: Path) -> None:
+        """Calendar: use ``folder`` for the current page (its photos go into the pool)."""
+        name = PAGE_NAMES[self.calendar.current]
+        if self.project.photos:
+            r = QMessageBox.question(
+                self, "Ordner für " + name,
+                f"Die Seite „{name}“ hat schon {len(self.project.photos)} Fotos.\n"
+                f"Durch die Fotos aus „{folder.name}“ ersetzen?",
+            )
+            if r != QMessageBox.StandardButton.Yes:
+                return
+        self.settings.setValue("lastDir", str(folder))
+        self._import([folder], as_folder=folder, replace=True)
+
     def open_folder_dialog(self) -> None:
-        folder = QFileDialog.getExistingDirectory(self, "Ordner mit Fotos öffnen", self._last_dir())
+        title = "Ordner mit Fotos öffnen"
+        if self.calendar is not None:
+            title = f"Ordner für {PAGE_NAMES[self.calendar.current]} wählen"
+        folder = QFileDialog.getExistingDirectory(self, title, self._last_dir())
         if folder:
             self.open_folder(Path(folder))
 
@@ -1040,6 +1143,7 @@ class MainWindow(QMainWindow):
         style = deepcopy(self.project.style)
         th = deepcopy(self.project.thresholds)
         self.project = Project(profile=profile, style=style, thresholds=th, quality=self.project.quality)
+        self.calendar = None
         self.project_path = None
         self.suggestions, self.suggestion_paths = [], []
         self.ratings = {}
@@ -1056,25 +1160,30 @@ class MainWindow(QMainWindow):
 
     def open_project(self, path: Path) -> None:
         try:
-            prj = Project.load(path)
+            doc = load_document(path)
         except (OSError, ValueError, KeyError, TypeError) as exc:
             QMessageBox.critical(self, "Projekt öffnen", f"Das Projekt konnte nicht geöffnet werden:\n{exc}")
             return
-        self.project = prj
+        if isinstance(doc, Calendar):
+            self.calendar, self.project = doc, doc.page
+        else:
+            self.calendar, self.project = None, doc
         self.project_path = Path(path)
         self.infos = {}
-        infos, _ = read_infos([p for p in prj.photos if p.exists()])
+        infos, _ = read_infos([p for p in self._all_photos() if p.exists()])
         self.infos.update(infos)
-        for p in infos:
-            self.proxies.request(p)
+        for p in self.project.photos:
+            if p in infos:
+                self.proxies.request(p)
         self.ratings = {}
         self.analyze(list(infos))
         self.undo.clear()
-        self._watch(prj.watch_folder)
+        self._watch(self.project.watch_folder)
         self._sync_controls()
         self._refresh_all()
-        self.compute_layout(apply=False)  # suggestion list only; cells stay as saved
-        missing = prj.missing_files()
+        # suggestion list only; cells stay as saved (unless the page needs a new layout)
+        self.compute_layout(apply=self.calendar is not None and self.project.needs_relayout())
+        missing = self._doc().missing_files()
         if missing:
             r = QMessageBox.question(
                 self,
@@ -1097,7 +1206,7 @@ class MainWindow(QMainWindow):
         if self.project_path is None:
             return self.save_project_as()
         try:
-            self.project.save(self.project_path)
+            self._doc().save(self.project_path)
         except OSError as exc:
             QMessageBox.critical(self, "Speichern", f"Speichern fehlgeschlagen:\n{exc}")
             return False
@@ -1107,8 +1216,9 @@ class MainWindow(QMainWindow):
         return True
 
     def save_project_as(self) -> bool:
-        folder = self.project.watch_folder
-        default = (folder.parent / f"{folder.name}{FILE_SUFFIX}") if folder else Path(self._last_dir()) / f"Collage{FILE_SUFFIX}"
+        folder = self.calendar.root if self.calendar is not None else self.project.watch_folder
+        fallback = "Kalender" if self.calendar is not None else "Collage"
+        default = (folder.parent / f"{folder.name}{FILE_SUFFIX}") if folder else Path(self._last_dir()) / f"{fallback}{FILE_SUFFIX}"
         path, _ = QFileDialog.getSaveFileName(self, "Projekt speichern", str(default), f"Collagen-Projekt (*{FILE_SUFFIX})")
         if not path:
             return False
@@ -1118,7 +1228,7 @@ class MainWindow(QMainWindow):
         return self.save_project()
 
     def relink_dialog(self) -> None:
-        missing = self.project.missing_files()
+        missing = self._doc().missing_files()
         if not missing:
             QMessageBox.information(self, "Neu verknüpfen", "Alle Fotos sind vorhanden.")
             return
@@ -1128,7 +1238,7 @@ class MainWindow(QMainWindow):
         found: dict = {}
 
         def fn():
-            found.update(self.project.relink(Path(folder)))
+            found.update(self._doc().relink(Path(folder)))
 
         self.change("Fotos neu verknüpfen", fn)
         infos, _ = read_infos(list(found.values()))
@@ -1137,13 +1247,14 @@ class MainWindow(QMainWindow):
             self.proxies.request(p)
         self.analyze(list(infos))
         self._refresh_all()
-        rest = len(self.project.missing_files())
+        rest = len(self._doc().missing_files())
         QMessageBox.information(
             self, "Neu verknüpfen", f"{len(found)} Fotos gefunden." + (f" {rest} fehlen weiterhin." if rest else "")
         )
 
     def _maybe_save(self) -> bool:
-        if self.undo.isClean() or not self.project.photos:
+        empty = self.calendar.is_empty() if self.calendar is not None else not self.project.photos
+        if self.undo.isClean() or empty:
             return True
         r = QMessageBox.question(
             self,
@@ -1167,6 +1278,11 @@ class MainWindow(QMainWindow):
         folder = self.project.watch_folder
         base = folder.parent if folder else Path(self._last_dir(key="lastExportDir"))
         name = f"{folder.name}.jpg" if folder else "Collage.jpg"
+        if self.calendar is not None:
+            name = f"{page_stem(self.calendar.current)}.jpg"
+            root = self.calendar.root
+            if root is not None:
+                base = root / "Export" if (root / "Export").is_dir() else root
         last = self.settings.value("lastExportDir")
         if last and not folder:
             base = Path(last)
@@ -1218,6 +1334,259 @@ class MainWindow(QMainWindow):
             on_progress=lambda d, t: dlg.setValue(d),
         )
 
+    # ================================================================ calendar
+    def _doc(self):
+        """What is saved: the calendar, or the single collage."""
+        return self.calendar if self.calendar is not None else self.project
+
+    def _all_photos(self) -> list[Path]:
+        return self.calendar.all_photos() if self.calendar is not None else list(self.project.photos)
+
+    def new_calendar(self) -> None:
+        if not self._maybe_save():
+            return
+        dlg = NewCalendarDialog(self._last_dir(), self)
+        if not dlg.exec():
+            return
+        root = dlg.root()
+        template = self.project
+        if root is None:
+            self._set_calendar(Calendar.from_template(template), {})
+            self.statusBar().showMessage("Leerer Kalender angelegt. Jeder Seite mit „Ordner öffnen“ einen Ordner zuweisen.", 10000)
+            return
+        if not root.is_dir():
+            QMessageBox.warning(self, "Neuer Kalender", f"Ordner nicht gefunden:\n{root}")
+            return
+        self.settings.setValue("lastDir", str(root))
+        self.setCursor(Qt.CursorShape.WaitCursor)
+        try:
+            imp = build_calendar(root, dlg.mode(), template, dlg.year.value() or None, dlg.use.isChecked())
+        finally:
+            self.unsetCursor()
+        self._set_calendar(imp.calendar, imp.infos)
+        if not imp.found:
+            QMessageBox.information(
+                self, "Neuer Kalender",
+                "Es wurden keine Fotos zugeordnet. Du kannst jeder Seite mit „Ordner öffnen“ einen Ordner zuweisen.",
+            )
+            return
+        msg = f"Kalender angelegt: {len(imp.found)} Seiten mit Fotos."
+        if imp.unassigned:
+            msg += f" {len(imp.unassigned)} Fotos ohne passendes Datum liegen im Fotopool des Deckblatts."
+        if imp.failed:
+            msg += f" {len(imp.failed)} Dateien konnten nicht gelesen werden."
+        self.statusBar().showMessage(msg, 12000)
+
+    def _set_calendar(self, cal: Calendar, infos: dict, path: Path | None = None) -> None:
+        self.calendar, self.project = cal, cal.page
+        self.project_path = path
+        self.infos.update(infos)
+        self.suggestions, self.suggestion_paths = [], []
+        self.ratings = {}
+        self.pool.set_quality({})
+        self._ignored_files.clear()
+        stale = [p for p in cal.pages if p is not self.project and p.needs_relayout()]
+        if stale:
+            dlg = QProgressDialog("Seiten werden angeordnet …", None, 0, len(stale), self)
+            dlg.setWindowModality(Qt.WindowModality.WindowModal)
+            dlg.setMinimumDuration(400)
+            for n, page in enumerate(stale):
+                dlg.setValue(n)
+                page.relayout(self.infos)
+            dlg.close()
+        for p in self.project.photos:
+            self.proxies.request(p)
+        self.analyze(self._all_photos())
+        self.undo.clear()
+        self._watch(self.project.watch_folder)
+        self._sync_controls()
+        self._refresh_all()
+        self.compute_layout(apply=self.project.needs_relayout())
+
+    def show_page(self, index: int) -> None:
+        cal = self.calendar
+        if cal is None or not 0 <= index < PAGE_COUNT or index == cal.current:
+            return
+        if self._layout_running or self._pending_cmd is not None:
+            # finish the layout of the page we leave before its result would be dropped
+            self.project.relayout(self.infos)
+            self._layout_gen += 1
+            self._layout_running = False
+            cmd = self._pending_cmd
+            if cmd is not None and self.undo.count() and self.undo.command(self.undo.index() - 1) is cmd:
+                cmd.after = self.state()
+            self._pending_cmd = None
+            self.layout_busy.setText("")
+        cal.current = index
+        self.project = cal.page
+        self.suggestions, self.suggestion_paths = [], []
+        self.canvas.select(-1)
+        for p in self.project.photos:
+            self.proxies.request(p)
+        self._watch(self.project.watch_folder)
+        self._reassess()
+        self._sync_controls()
+        self._refresh_all()
+        self.compute_layout(apply=self.project.needs_relayout())
+        QTimer.singleShot(0, self._check_folder)
+
+    def step_page(self, delta: int) -> None:
+        if self.calendar is not None:
+            self.show_page((self.calendar.current + delta) % PAGE_COUNT)
+
+    def _photos_to_page(self, paths: list[Path], index: int) -> None:
+        """Photos dragged from the pool onto another page: used there as well."""
+        cal = self.calendar
+        if cal is None or index == cal.current:
+            return
+        paths = [p for p in paths if p in self.infos]
+        target = cal.pages[index]
+        new = [p for p in paths if p not in target.active_photos()]
+        if not new:
+            return
+
+        def fn():
+            target.add_photos(new, self.infos, use=True)
+            target.excluded.difference_update(new)
+            self.setCursor(Qt.CursorShape.WaitCursor)
+            try:
+                target.relayout(self.infos)
+            finally:
+                self.unsetCursor()
+
+        self.change(f"Fotos nach {PAGE_NAMES[index]}", fn)
+        self.statusBar().showMessage(
+            f"{len(new)} Foto{'s' if len(new) != 1 else ''} auch auf der Seite „{PAGE_NAMES[index]}“ verwendet.", 8000
+        )
+
+    def _on_check_dupes(self, v: bool) -> None:
+        if self.calendar is not None and self.calendar.check_duplicates != v:
+            self.change("Doppelte Fotos melden", lambda: setattr(self.calendar, "check_duplicates", v))
+
+    def _page_marks(self) -> dict[int, tuple]:
+        """Per page: worst ampel status and whether it holds duplicate photos."""
+        cal = self.calendar
+        dup_pages: set[int] = set()
+        if cal.check_duplicates:
+            for pages in cal.duplicates().values():
+                dup_pages.update(pages)
+        marks = {}
+        for i, page in enumerate(cal.pages):
+            dpis = page.cell_dpis(self.infos)
+            status = page.thresholds.status(min(dpis)) if dpis else None
+            marks[i] = (status, i in dup_pages)
+        return marks
+
+    def _update_calendar_ui(self) -> None:
+        cal = self.calendar
+        on = cal is not None
+        self.page_bar.setVisible(on)
+        self.g_cal.setVisible(on)
+        for a in (self.act_cal_export, self.act_overview, self.act_prev, self.act_next):
+            a.setEnabled(on)
+        if not on:
+            self.page_warn.hide()
+            self.pool_dock.setWindowTitle("Fotopool")
+            self.export_btn.setText("Exportieren …")
+            self.empty_hint.setText(
+                "<h2>Fotos hierher ziehen</h2>"
+                "<p>Ordner oder Fotos aus dem Dateimanager ins Fenster ziehen,<br>"
+                "oder <b>Datei → Ordner öffnen …</b> (Strg+O).</p>"
+                "<p>Für einen ganzen Kalender: <b>Datei → Neuer Kalender …</b></p>"
+            )
+            return
+        name = PAGE_NAMES[cal.current]
+        self.page_label.setText(f"<b>{name}</b> ({cal.current + 1}/{PAGE_COUNT})")
+        self.pool_dock.setWindowTitle(f"Fotopool – {name}")
+        self.export_btn.setText(f"Seite „{name}“ exportieren …")
+        self.chk_dupes.blockSignals(True)
+        self.chk_dupes.setChecked(cal.check_duplicates)
+        self.chk_dupes.blockSignals(False)
+        self.empty_hint.setText(
+            f"<h2>Fotos für „{name}“ hierher ziehen</h2>"
+            "<p>Ordner oder Fotos aus dem Dateimanager ins Fenster ziehen,<br>"
+            f"oder <b>Datei → Ordner öffnen …</b> weist der Seite „{name}“ einen Ordner zu.</p>"
+        )
+        self.page_bar.set_calendar(cal, self._page_marks())
+        dupes = cal.duplicates_on(cal.current) if cal.check_duplicates else {}
+        if dupes:
+            items = [f"{p.name} ({', '.join(PAGE_NAMES[i] for i in pages)})" for p, pages in list(dupes.items())[:4]]
+            more = f" und {len(dupes) - 4} weitere" if len(dupes) > 4 else ""
+            n = len(dupes)
+            self.page_warn.setText(
+                f"<span style='color:{warn_color()}'>⚠ {n} Foto{'s' if n != 1 else ''} auf dieser Seite "
+                f"{'kommen' if n != 1 else 'kommt'} auch auf anderen Seiten vor:</span> {'; '.join(items)}{more}"
+            )
+            self.page_warn.show()
+        else:
+            self.page_warn.hide()
+
+    def show_overview(self) -> None:
+        if self.calendar is None:
+            return
+        dlg = OverviewDialog(self.calendar, self.thumbs, self._page_marks(), self)
+        if dlg.exec() and dlg.chosen >= 0:
+            self.show_page(dlg.chosen)
+
+    def export_calendar_dialog(self) -> None:
+        cal = self.calendar
+        if cal is None:
+            return
+        pages = [i for i, p in enumerate(cal.pages) if p.cells or p.active_photos()]
+        if not pages:
+            QMessageBox.information(self, "Kalender exportieren", "Noch keine Seite enthält Fotos.")
+            return
+        start = str(cal.root / "Export") if cal.root is not None else self._last_dir(key="lastExportDir")
+        folder = QFileDialog.getExistingDirectory(self, "Zielordner für die Kalenderseiten", start)
+        if not folder:
+            return
+        folder_path = Path(folder)
+        existing = [folder_path / f"{page_stem(i)}.jpg" for i in pages if (folder_path / f"{page_stem(i)}.jpg").exists()]
+        if existing:
+            r = QMessageBox.question(
+                self, "Kalender exportieren",
+                f"{len(existing)} Dateien gibt es dort schon (z. B. {existing[0].name}). Überschreiben?",
+            )
+            if r != QMessageBox.StandardButton.Yes:
+                return
+        empty = [PAGE_NAMES[i] for i in range(PAGE_COUNT) if i not in pages]
+        self.settings.setValue("lastExportDir", str(folder_path))
+        for page in cal.pages:
+            if page.watch_folder is not None and page.watch_folder == folder_path:
+                self._ignored_files.update(folder_path / f"{page_stem(i)}.jpg" for i in pages)
+        dlg = QProgressDialog("Kalenderseiten werden in voller Auflösung berechnet …", None, 0, len(pages), self)
+        dlg.setWindowTitle("Kalender exportieren")
+        dlg.setWindowModality(Qt.WindowModality.WindowModal)
+        dlg.setMinimumDuration(0)
+        dlg.setValue(0)
+        self.cal_export_btn.setEnabled(False)
+
+        def done(results):
+            dlg.close()
+            self.cal_export_btn.setEnabled(True)
+            text = export_summary(results, folder_path)
+            if empty:
+                text += "\n\nOhne Fotos (nicht exportiert): " + ", ".join(empty)
+            if any(r.report is not None and r.report.worst is not None and r.report.worst.status != "green" for r in results):
+                text += "\n\nHinweis: Auf mindestens einer Seite liegt ein Foto unter der Ampel-Schwelle für Grün."
+            QMessageBox.information(self, "Kalender exportiert", text)
+            self.statusBar().showMessage(f"Kalender exportiert nach {folder_path}", 8000)
+
+        def failed(msg):
+            dlg.close()
+            self.cal_export_btn.setEnabled(True)
+            QMessageBox.critical(self, "Export fehlgeschlagen", msg)
+
+        run_async(
+            export_calendar,
+            folder_path,
+            deepcopy(cal),
+            dict(self.infos),
+            on_done=done,
+            on_error=failed,
+            on_progress=lambda d, t: dlg.setValue(d),
+        )
+
     # ================================================================ refresh
     def _sync_controls(self) -> None:
         """Copy project values into the widgets without emitting changes."""
@@ -1240,6 +1609,7 @@ class MainWindow(QMainWindow):
         self.shape_combo.setCurrentIndex(max(0, self.shape_combo.findData(prj.shape_spec.name)))
         self.shape_text.setText(prj.shape_spec.text)
         self.angle_spin.setValue(int(prj.max_angle))
+        self.columns_spin.setValue(prj.columns)
         set_button_color(self.border_color, prj.style.border_color)
         bg = prj.style.background
         self.bg_kind.setCurrentIndex(max(0, self.bg_kind.findData(bg.kind)))
@@ -1309,6 +1679,7 @@ class MainWindow(QMainWindow):
         self._position_hint()
         self._refresh_suggestion_thumbs()
         self._update_ampel()
+        self._update_calendar_ui()
         self._update_title()
 
     def _position_hint(self) -> None:
@@ -1341,54 +1712,8 @@ class MainWindow(QMainWindow):
     def _refresh_suggestion_thumbs(self) -> None:
         self.sugg_list.clear()
         prj = self.project
-        cw, ch = prj.profile.canvas_width_mm, prj.profile.canvas_height_mm
-        b = prj.profile.bleed_mm
-        size = 96
-        scale = size / max(cw, ch)
         for i, lay in enumerate(self.suggestions):
-            pix = QPixmap(size, size)
-            pix.fill(QColor(0, 0, 0, 0))
-            p = QPainter(pix)
-            p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-            p.setRenderHint(QPainter.RenderHint.Antialiasing)
-            ox, oy = (size - cw * scale) / 2, (size - ch * scale) / 2
-            p.fillRect(QRectF(ox, oy, cw * scale, ch * scale), QColor(prj.style.background.color))
-            p.translate(ox + b * scale, oy + b * scale)
-            p.scale(scale, scale)  # from here on: mm
-            if lay.shape is not None and lay.shape_box is not None:
-                clip = QPainterPath()
-                clip.setFillRule(Qt.FillRule.OddEvenFill)
-                for ring in rings_in_box(lay.shape, lay.shape_box):
-                    clip.addPolygon(QPolygonF([QPointF(float(x), float(y)) for x, y in ring]))
-                    clip.closeSubpath()
-                p.setClipPath(clip)
-            for cell in lay.cells:
-                r = cell.rect
-                p.save()
-                p.translate(r.x + r.w / 2, r.y + r.h / 2)
-                p.rotate(cell.angle)
-                rect = QRectF(-r.w / 2, -r.h / 2, r.w, r.h)
-                photo = rect
-                if lay.frame == "polaroid":
-                    p.fillRect(rect, QColor("#fbfaf6"))
-                    side, top = r.w * POLAROID_SIDE, r.w * POLAROID_TOP
-                    photo = QRectF(rect.x() + side, rect.y() + top, r.w - 2 * side, r.w - 2 * side)
-                img = self.proxies.get(self.suggestion_paths[cell.photo])
-                if img is not None:
-                    tw, th = max(1, round(photo.width() * scale)), max(1, round(photo.height() * scale))
-                    scaled = img.scaled(tw, th, Qt.AspectRatioMode.KeepAspectRatioByExpanding,
-                                        Qt.TransformationMode.SmoothTransformation)
-                    sx, sy = (scaled.width() - tw) / 2, (scaled.height() - th) / 2
-                    p.drawImage(photo, scaled, QRectF(sx, sy, tw, th))
-                else:
-                    p.fillRect(photo, QColor("#aaaaaa"))
-                if lay.frame == "polaroid" or lay.kind == "scatter":
-                    pen = QPen(QColor(0, 0, 0, 70), 0)
-                    p.setPen(pen)
-                    p.setBrush(Qt.BrushStyle.NoBrush)
-                    p.drawRect(rect)
-                p.restore()
-            p.end()
+            pix = layout_pixmap(prj, lay, self.suggestion_paths, self.proxies, 96)
             item = QListWidgetItem(QIcon(pix), lay.label)
             item.setToolTip(f"{lay.label} – Bewertung {lay.score:.2f} (kleiner ist besser)")
             self.sugg_list.addItem(item)
@@ -1400,10 +1725,15 @@ class MainWindow(QMainWindow):
             clean = self.undo.isClean()
         except RuntimeError:  # during shutdown
             return
+        dirty = "" if clean else " •"
+        if self.calendar is not None:
+            root = self.calendar.root
+            name = self.project_path.name if self.project_path else (root.name if root else "Neuer Kalender")
+            self.setWindowTitle(f"{name}: {PAGE_NAMES[self.calendar.current]}{dirty} – {APP_TITLE}")
+            return
         name = self.project_path.name if self.project_path else (
             self.project.watch_folder.name if self.project.watch_folder else "Neues Projekt"
         )
-        dirty = "" if clean else " •"
         self.setWindowTitle(f"{name}{dirty} – {APP_TITLE}")
 
     def _last_dir(self, key: str = "lastDir") -> str:

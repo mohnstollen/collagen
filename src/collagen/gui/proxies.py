@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+from collections import OrderedDict
 from pathlib import Path
 
 from PIL import Image
@@ -30,7 +31,8 @@ def pil_to_qimage(img: Image.Image) -> QImage:
 def build_proxy(path: Path, size: int = PROXY_SIZE) -> Image.Image:
     """Load the proxy from the disk cache or create it."""
     try:
-        key = hashlib.sha1(file_key(path).encode()).hexdigest()
+        suffix = "" if size == PROXY_SIZE else f"@{size}"
+        key = hashlib.sha1((file_key(path) + suffix).encode()).hexdigest()
     except OSError:
         key = None
     cached = cache_dir() / f"{key}.jpg" if key else None
@@ -59,7 +61,7 @@ class _Job(QRunnable):
 
     def run(self) -> None:
         try:
-            result, error = pil_to_qimage(build_proxy(self.path)), ""
+            result, error = pil_to_qimage(build_proxy(self.path, self.cache.size)), ""
         except Exception as exc:  # noqa: BLE001
             result, error = QImage(), str(exc)
         try:
@@ -69,15 +71,20 @@ class _Job(QRunnable):
 
 
 class ProxyCache(QObject):
-    """Asynchronous proxy loader. ``ready(path)`` fires when a proxy is available."""
+    """Asynchronous proxy loader. ``ready(path)`` fires when a proxy is available.
+
+    Keeps at most ``max_bytes`` of images in memory (least recently used ones are
+    dropped and reloaded from the disk cache when needed again)."""
 
     ready = Signal(object)
     failed = Signal(object, str)
     _loaded = Signal(object, QImage, str)
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, size: int = PROXY_SIZE, max_bytes: int = 900_000_000):
         super().__init__(parent)
-        self._images: dict[Path, QImage] = {}
+        self.size, self.max_bytes = size, max_bytes
+        self._images: OrderedDict[Path, QImage] = OrderedDict()
+        self._bytes = 0
         self._pending: set[Path] = set()
         self._pool = QThreadPool(self)
         self._pool.setMaxThreadCount(max(2, (os.cpu_count() or 2) - 1))
@@ -87,6 +94,8 @@ class ProxyCache(QObject):
         img = self._images.get(path)
         if img is None:
             self.request(path)
+        else:
+            self._images.move_to_end(path)
         return img
 
     def request(self, path: Path) -> None:
@@ -96,7 +105,9 @@ class ProxyCache(QObject):
         self._pool.start(_Job(self, path))
 
     def invalidate(self, path: Path) -> None:
-        self._images.pop(path, None)
+        img = self._images.pop(path, None)
+        if img is not None:
+            self._bytes -= img.sizeInBytes()
 
     def pending(self) -> int:
         return len(self._pending)
@@ -110,5 +121,10 @@ class ProxyCache(QObject):
         if error or img.isNull():
             self.failed.emit(path, error or "unbekannter Fehler")
             return
+        self.invalidate(path)
         self._images[path] = img
+        self._bytes += img.sizeInBytes()
+        while self._bytes > self.max_bytes and len(self._images) > 1:
+            _old, dropped = self._images.popitem(last=False)
+            self._bytes -= dropped.sizeInBytes()
         self.ready.emit(path)

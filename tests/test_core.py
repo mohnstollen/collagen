@@ -396,3 +396,88 @@ def test_project_roundtrip_angle_and_shape(photo_dir, tmp_path):
     b1, b2 = loaded.shape_box, prj.shape_box
     assert (b1.x, b1.y, b1.w, b1.h) == pytest.approx((b2.x, b2.y, b2.w, b2.h), abs=1e-3)
     assert loaded.frame == "plain"
+
+
+def test_match_page_names():
+    from collagen.core.calendar import match_page
+
+    cases = {"00_Deckblatt": 0, "01_Januar": 1, "1 Jan": 1, "Januar 2027": 1, "2027-03": 3, "März": 3,
+             "maerz": 3, "Mai-Ausflug": 5, "12_Dezember": 12, "Titelbild": 0, "Urlaub": None, "13 Foo": None}
+    for name, page in cases.items():
+        assert match_page(name) == page, name
+
+
+def test_build_calendar_from_folders_and_dates(calendar_dir):
+    from collagen.core.calendar import build_calendar
+
+    imp = build_calendar(calendar_dir, "folders")
+    assert imp.found == {0: 3, 1: 4, 2: 4, 3: 3} and not imp.failed
+    cal = imp.calendar
+    assert cal.pages[1].watch_folder == calendar_dir / "01_Januar"
+    assert cal.pages[1].cells == [] and cal.pages[1].excluded == set(cal.pages[1].photos)  # pool only
+    assert all(p.style is cal.pages[0].style and p.profile is cal.pages[0].profile for p in cal.pages)
+
+    imp = build_calendar(calendar_dir, "date", year=2027, use=True)
+    # the cover photos are dated January; undated photos end up in the cover pool
+    assert imp.found[1] == 6 and imp.found[2] == 3 and imp.found[3] == 3
+    assert len(imp.unassigned) == 2 and set(imp.calendar.pages[0].photos) == set(imp.unassigned)
+    assert imp.calendar.pages[0].active_photos() == []
+
+
+def test_calendar_duplicates_roundtrip_and_shared_style(calendar_dir, tmp_path):
+    from collagen.core.calendar import Calendar, build_calendar, load_document
+    from collagen.core.project import Project
+
+    imp = build_calendar(calendar_dir, "folders", use=True)
+    cal = imp.calendar
+    for p in cal.pages:
+        if p.needs_relayout():
+            p.relayout(imp.infos)
+    assert [len(p.cells) for p in cal.pages[:5]] == [3, 4, 4, 3, 0]
+    dupes = cal.duplicates()
+    assert list(dupes.values()) == [[1, 2]]
+    assert list(cal.duplicates_on(2).values()) == [[1]]
+    assert cal.duplicates_on(3) == {}
+
+    cal.pages[3].layout_kind = "polaroid"
+    cal.current = 3
+    path = tmp_path / "kalender.collagen"
+    cal.save(path)
+    assert str(tmp_path) not in path.read_text()
+    loaded = load_document(path)
+    assert isinstance(loaded, Calendar) and loaded.current == 3
+    assert loaded.root == calendar_dir and loaded.pages[3].layout_kind == "polaroid"
+    assert [len(p.cells) for p in loaded.pages] == [len(p.cells) for p in cal.pages]
+    assert loaded.pages[1].watch_folder == calendar_dir / "01_Januar"
+    assert all(p.style is loaded.pages[0].style for p in loaded.pages)
+    assert not any(p.needs_relayout() for p in loaded.pages if p.cells)
+
+    # a shared margin change makes the other pages stale until they are laid out again
+    loaded.pages[0].style.margin_mm = 12
+    assert loaded.pages[1].needs_relayout()
+    loaded.pages[1].relayout(imp.infos)
+    assert not loaded.pages[1].needs_relayout()
+    assert min(c.rect.x for c in loaded.pages[1].cells) >= 12 - 1e-6
+
+    single = Project()
+    single.save(tmp_path / "einzeln.collagen")
+    assert isinstance(load_document(tmp_path / "einzeln.collagen"), Project)
+
+
+def test_export_calendar_names_and_relayout(calendar_dir, tmp_path):
+    from collagen.core.calendar import build_calendar, export_calendar, export_summary
+    from collagen.core.profiles import Profile
+
+    imp = build_calendar(calendar_dir, "folders", use=True)
+    cal = imp.calendar
+    small = Profile("Klein", 60, 60, 100)
+    cal.share_from(type(cal.pages[0])(profile=small, style=cal.pages[0].style))
+    out = tmp_path / "Export"
+    steps = []
+    results = export_calendar(out, cal, imp.infos, progress=lambda d, t: steps.append((d, t)))
+    names = sorted(p.name for p in out.iterdir())
+    assert names == ["00_Deckblatt.jpg", "01_Januar.jpg", "02_Februar.jpg", "03_März.jpg"]
+    assert all(r.report is not None for r in results) and steps[-1] == (4, 4)
+    with Image.open(out / "01_Januar.jpg") as im:
+        assert im.size == (units.mm_to_px(60, 100), units.mm_to_px(60, 100))
+    assert "01_Januar" in export_summary(results, out)

@@ -5,6 +5,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+from PySide6.QtCore import QLibraryInfo, QLocale, QTranslator
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
 
@@ -17,11 +18,20 @@ def run(argv: list[str]) -> int:
     app.setApplicationName("Collagen")
     app.setOrganizationName("collagen")
     app.setDesktopFileName("collagen")
+    install_translations(app)
     app.setWindowIcon(QIcon(str(Path(__file__).resolve().parents[1] / "data" / "collagen.svg")))
     win = MainWindow()
     win.show()
     open_args(win, [Path(a) for a in argv if not a.startswith("-")])
     return app.exec()
+
+
+def install_translations(app) -> None:
+    """German labels for Qt's own buttons and dialogs (Ja/Nein, Abbrechen …)."""
+    tr = QTranslator(app)
+    folder = QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)
+    if tr.load(QLocale(QLocale.Language.German), "qtbase", "_", folder):
+        app.installTranslator(tr)
 
 
 def open_args(win: MainWindow, paths: list[Path]) -> None:
