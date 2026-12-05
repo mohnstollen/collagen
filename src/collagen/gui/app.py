@@ -5,6 +5,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
 
 from ..core.project import FILE_SUFFIX
@@ -16,6 +17,7 @@ def run(argv: list[str]) -> int:
     app.setApplicationName("Collagen")
     app.setOrganizationName("collagen")
     app.setDesktopFileName("collagen")
+    app.setWindowIcon(QIcon(str(Path(__file__).resolve().parents[1] / "data" / "collagen.svg")))
     win = MainWindow()
     win.show()
     open_args(win, [Path(a) for a in argv if not a.startswith("-")])

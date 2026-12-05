@@ -1,6 +1,6 @@
 # Collage-Tool für Linux – Anforderungen
 
-Stand: 05.12.2026 · Status: Entwurf v3 (eigene Auswahl per Ordner ergänzt)
+Stand: 05.12.2026 · Status: v4 – MVP umgesetzt (siehe Abschnitt 16)
 
 ## 1. Ziel
 
@@ -24,7 +24,7 @@ Ein Linux-taugliches Tool, das aus per Drag & Drop abgelegten Fotos automatisch 
   - Beispiel Lidl Wandkalender A3 hoch: 305,49 × 316,24 mm bei 300 dpi ergibt **3608 × 3735 px**
 - Seitenverhältnis sperren oder entsperren
 - **Format-Presets** (Anbieterprofile), vom Nutzer anleg- und editierbar
-  - Vorbelegt ist **nur** *Lidl Fotos – Wandkalender A3 hoch* (305,49 × 316,24 mm)
+  - Vorbelegt ist **nur** *Lidl Fotos – Wandkalender A3 hoch* (305,49 × 316,24 mm, Endformat ohne Beschnittzugabe; der Editor zeigt keinen Beschnitt-Hinweis). Sperrzonen aus Editor-Screenshot geschätzt: Spiralbindung oben ca. 10 mm über die ganze Breite, Aufhängeloch oben mittig ca. 41 mm breit und 19 mm tief. Sicherheitsabstand 4 mm
   - Weitere Profile legt der Nutzer selbst an (Maße aus dem jeweiligen Editor); Import/Export von Profilen als Datei, damit sie sich teilen lassen
   - Profil enthält: Maße, Beschnittzugabe, Sicherheitsabstand, Sperrzonen, optional max. Dateigröße
 - Standard-Seitenverhältnisse als Schnellwahl: 1:1, 4:5, 3:2, 2:1, 16:9, A-Formate
@@ -311,3 +311,23 @@ Entscheidung: vorerst unwichtig, da der Kalender-Editor des Anbieters selbst Tex
 - Ampel-Schwellen nach dem ersten Probedruck bestätigen oder anpassen
 - Gewichtung der Vorauswahl an einem echten Monatsordner (100+ Fotos) kalibrieren
 - AppImage oder Flatpak als primäres Paketformat?
+
+---
+
+## 16. Umsetzungsstand MVP (05.12.2026)
+
+| Bereich | Stand |
+|---|---|
+| Profile | Lidl A3 hoch vorbelegt (Endformat, Sperrzonen geschätzt), eigene Profile mit Eingabe in mm oder px, Seitenverhältnis-Sperre und Schnellwahl, Import/Export |
+| Import | Ordner (Weg A) per Drag & Drop, Dialog, Kommandozeile, „Öffnen mit“ (`install-desktop.sh`); JPEG, PNG, WebP, TIFF, HEIC; EXIF-Drehung und -Datum; ICC-Profile und Display P3 → sRGB |
+| Ordner beobachten | Hinweisleiste bei neuen/entfernten Fotos, Ausschnitte bleiben erhalten |
+| Layouts | Raster (auch feste Spaltenzahl), Mosaik, Hauptbild; Vorschläge mit Vorschau, „Neu würfeln“ per Seed, Reihenfolge optional beibehalten; Sperrzonen, Auflösung und Hauptbild fließen in die Bewertung ein |
+| Bearbeitung | Zoomen/Verschieben im Feld, Tauschen (Strg+Ziehen), Ersetzen aus dem Pool oder Dateimanager, Hauptbild, Rückgängig/Wiederholen |
+| Gestaltung | Abstand, Außenrand, Rahmen (Breite, Farbe), Eckenradius, Hintergrund (Farbe, Verlauf, Bild, Unschärfe aus Foto) |
+| Prüfung | Ampel pro Foto und gesamt, Schwellen einstellbar, Hilfslinien für Beschnitt/Sicherheitsabstand/Sperrzonen |
+| Export | JPEG (Qualität, 4:4:4) und PNG in exakter Pixelgröße, sRGB-ICC eingebettet, dpi-Metadaten, Exportbericht |
+| Projekt | `*.collagen` (JSON, relative Pfade), fehlende Dateien neu verknüpfen |
+| Vorauswahl Stufe 1 | Schärfe, Belichtung, Serien/Dubletten (pHash + Aufnahmezeit), Qualitätswert, Sortierung, „Serien zusammenfassen“, Sammelaktionen; Analyse im Hintergrund mit Cache |
+| CLI | `collagen.sh render ORDNER -o datei.jpg` |
+
+**Noch nicht umgesetzt (bewusst nach dem MVP):** Felder sperren und Rest neu verteilen, automatisches Speichern, Zoomstufe „100 % Druckgröße“ und Druckprobe, maximale Dateigröße beim Export, Hell/Dunkel-Umschalter, Schatten, alles aus Version 2 und „Später“.

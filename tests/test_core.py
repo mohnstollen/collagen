@@ -240,3 +240,45 @@ def test_place_unused_photo_marks_old_as_unused(photo_dir):
     prj.place_photo(0, files[4])
     assert prj.cells[0].path == files[4]
     assert old in prj.excluded and files[4] not in prj.excluded
+
+
+def _scene(seed: int) -> Image.Image:
+    import numpy as np
+
+    r = np.random.default_rng(seed)
+    base = r.normal(0, 1, (60, 80, 3)).cumsum(0).cumsum(1)
+    base = (base - base.min()) / np.ptp(base) * 255
+    a = np.asarray(Image.fromarray(base.astype("uint8")).resize((1600, 1200), Image.Resampling.BICUBIC)).astype(float)
+    a += r.normal(0, 4, a.shape)
+    for _ in range(30):
+        x, y = r.integers(0, 1500), r.integers(0, 1100)
+        a[y : y + 80, x : x + 5] = r.integers(0, 255)
+    return Image.fromarray(a.clip(0, 255).astype("uint8"))
+
+
+def test_quality_analysis(tmp_path):
+    from PIL import ImageEnhance, ImageFilter
+
+    from collagen.core.analysis import AnalysisCache, assess, measure_many
+
+    imgs = {f"s{i}": _scene(i) for i in range(1, 5)}
+    imgs["s1_kopie"] = imgs["s1"].crop((10, 10, 1590, 1190)).resize((1600, 1200))
+    imgs["s2_unscharf"] = imgs["s2"].filter(ImageFilter.GaussianBlur(6))
+    imgs["s3_dunkel"] = ImageEnhance.Brightness(imgs["s3"]).enhance(0.1)
+    paths = []
+    for name, im in imgs.items():
+        p = tmp_path / f"{name}.jpg"
+        im.save(p, quality=90)
+        paths.append(p)
+    cache = AnalysisCache(tmp_path / "a.sqlite")
+    metrics = measure_many(paths, cache)
+    assert len(metrics) == len(paths)
+    assert cache.get(__import__("collagen.core.photos", fromlist=["file_key"]).file_key(paths[0])) is not None
+    infos = [read_info(p) for p in paths]
+    q = dict(zip([p.stem for p in paths], assess(infos, [metrics[p] for p in paths])))
+    assert q["s2_unscharf"].blurry and not q["s2"].blurry
+    assert q["s3_dunkel"].dark
+    assert q["s1"].group is not None and q["s1"].group == q["s1_kopie"].group
+    assert q["s1"].best_in_group != q["s1_kopie"].best_in_group
+    assert q["s4"].group is None
+    assert q["s2"].score > q["s2_unscharf"].score

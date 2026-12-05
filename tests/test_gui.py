@@ -195,3 +195,40 @@ def test_open_args(app, win, photo_dir):
     open_args(win, files)
     wait(app, layout_ready(win))
     assert len(win.project.cells) == 2
+
+
+def test_quality_hints_in_pool(app, win, tmp_path):
+    from PIL import ImageFilter
+
+    from test_core import _scene
+
+    d = tmp_path / "Auswahl"
+    d.mkdir()
+    for i in range(1, 5):
+        _scene(i).save(d / f"s{i}.jpg", quality=90)
+    _scene(1).crop((10, 10, 1590, 1190)).resize((1600, 1200)).save(d / "s1_kopie.jpg", quality=90)
+    _scene(2).filter(ImageFilter.GaussianBlur(6)).save(d / "s2_unscharf.jpg", quality=90)
+    w = win
+    w.open_folder(d)
+    wait(app, layout_ready(w))
+    wait(app, lambda: len(w.ratings) == 6, timeout=60)
+    by_name = {p.name: q for p, q in w.ratings.items()}
+    assert by_name["s2_unscharf.jpg"].blurry
+    assert "auffällig" in w.pool_label.text() and "Serie" in w.pool_label.text()
+    texts = [w.pool.item(i).text() for i in range(w.pool.count())]
+    assert any("unscharf" in t for t in texts)
+
+    w.collapse_series.setChecked(True)
+    hidden = [w.pool.item(i).isHidden() for i in range(w.pool.count())]
+    assert sum(hidden) == 2  # copy of s1 and the blurred s2 (a blurred copy is a duplicate too)
+
+    w.drop_flagged()
+    wait(app, layout_ready(w))
+    w.use_best_of_series()
+    wait(app, layout_ready(w))
+    assert len(w.project.cells) == 4
+
+    w.order_combo.setCurrentIndex(w.order_combo.findData("quality"))
+    w._on_order(0)
+    scores = [w.ratings[p].score for p in w.project.photos]
+    assert scores == sorted(scores, reverse=True)

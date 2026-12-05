@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
 )
 
 from .. import __version__
+from ..core.analysis import AnalysisCache, assess, measure_many
 from ..core.layout import KIND_LABELS, Layout, suggest
 from ..core.photos import expand_paths, scan_folder
 from ..core.profiles import ProfileStore
@@ -111,6 +112,14 @@ class MainWindow(QMainWindow):
         if p:
             self.project.profile = p
         self.infos: dict = {}
+        self.metrics: dict = {}
+        self.ratings: dict = {}
+        self._analysis_running = False
+        self._analysis_queue: set = set()
+        try:
+            self.analysis_cache: AnalysisCache | None = AnalysisCache()
+        except Exception:  # noqa: BLE001 - analysis still works without cache
+            self.analysis_cache = None
         self.project_path: Path | None = None
         self.suggestions: list[Layout] = []
         self.suggestion_paths: list[Path] = []
@@ -183,11 +192,15 @@ class MainWindow(QMainWindow):
         self.order_combo.addItem("Aufnahmedatum", "date")
         self.order_combo.addItem("Dateiname", "name")
         self.order_combo.addItem("Kopierreihenfolge", "mtime")
+        self.order_combo.addItem("Qualität (beste zuerst)", "quality")
+        self.collapse_series = QCheckBox("Serien zusammenfassen")
+        self.collapse_series.setToolTip("Von ähnlichen Fotos nur das beste anzeigen")
         orow = QHBoxLayout()
         orow.addWidget(QLabel("Reihenfolge:"))
         orow.addWidget(self.order_combo, 1)
         pl.addWidget(self.pool_label)
         pl.addLayout(orow)
+        pl.addWidget(self.collapse_series)
         pl.addWidget(self.pool, 1)
         hint = QLabel("Doppelklick: verwenden / nicht verwenden · Ziehen auf ein Feld: ersetzen")
         hint.setWordWrap(True)
@@ -367,6 +380,9 @@ class MainWindow(QMainWindow):
         act(m, "Ausschnitt zurücksetzen", self.reset_crop, "0")
         act(m, "Foto aus der Collage nehmen", self.remove_selected_cell, QKeySequence.StandardKey.Delete)
         act(m, "Als Hauptbild markieren (an/aus)", self.toggle_focus_selected, "H")
+        m.addSeparator()
+        act(m, "Serien: nur das beste Foto verwenden", self.use_best_of_series)
+        act(m, "Unscharfe und fehlbelichtete Fotos nicht verwenden", self.drop_flagged)
 
         m = self.menuBar().addMenu("&Ansicht")
         for chk, text in ((self.chk_guides, "Hilfslinien"), (self.chk_zones, "Sperrzonen"), (self.chk_ampel, "Ampel")):
@@ -403,6 +419,7 @@ class MainWindow(QMainWindow):
         self.columns_spin.valueChanged.connect(self._on_columns)
         self.keep_order.toggled.connect(self._on_keep_order)
         self.order_combo.activated.connect(self._on_order)
+        self.collapse_series.toggled.connect(self.pool.set_collapse)
         self.shuffle_btn.clicked.connect(self.reroll)
         self.sugg_list.itemClicked.connect(self._on_suggestion)
 
@@ -545,7 +562,7 @@ class MainWindow(QMainWindow):
 
         def fn():
             self.project.order = order
-            self.project.resort(self.infos)
+            self.project.resort(self.infos, self._scores())
 
         self.change("Reihenfolge", fn, relayout=self.project.keep_order)
         self.pool.set_photos(self.project.photos, set(self.project.active_photos()), self.project.focus)
@@ -668,6 +685,7 @@ class MainWindow(QMainWindow):
         self.change("Fotos hinzufügen", fn, relayout=True)
         for p in good:
             self.proxies.request(p)
+        self.analyze(good)
         self._watch(self.project.watch_folder)
         self.pool.set_photos(self.project.photos, set(self.project.active_photos()), self.project.focus)
         msg = f"{len(good)} Fotos übernommen."
@@ -741,6 +759,86 @@ class MainWindow(QMainWindow):
     def _remove_photos(self, paths: list[Path]) -> None:
         self.change("Fotos entfernen", lambda: self.project.remove_photos(paths), relayout=True)
         self.pool.set_photos(self.project.photos, set(self.project.active_photos()), self.project.focus)
+        self._reassess()
+
+    # ================================================================ quality analysis
+    def analyze(self, paths: list[Path]) -> None:
+        """Measure new photos in the background, then re-rate the whole pool."""
+        todo = [p for p in paths if p not in self.metrics]
+        self._analysis_queue.update(todo)
+        if self._analysis_running:
+            return
+        if not self._analysis_queue:
+            self._reassess()
+            return
+        batch = sorted(self._analysis_queue)
+        self._analysis_queue.clear()
+        self._analysis_running = True
+
+        def done(result):
+            self._analysis_running = False
+            self.metrics.update(result)
+            if self._analysis_queue:
+                self.analyze([])
+            else:
+                self._reassess()
+
+        def failed(msg):
+            self._analysis_running = False
+            self.statusBar().showMessage(f"Analyse fehlgeschlagen: {msg}", 8000)
+
+        run_async(
+            measure_many,
+            batch,
+            self.analysis_cache,
+            on_done=done,
+            on_error=failed,
+            on_progress=lambda d, t: self.pool_label.setText(f"Analysiere Fotos … {d}/{t}"),
+        )
+
+    def _reassess(self) -> None:
+        paths = [p for p in self.project.photos if p in self.metrics and p in self.infos]
+        qs = assess([self.infos[p] for p in paths], [self.metrics[p] for p in paths])
+        self.ratings = dict(zip(paths, qs))
+        if self.project.order == "quality":
+            self.project.resort(self.infos, self._scores())
+            self.pool.set_photos(self.project.photos, set(self.project.active_photos()), self.project.focus)
+        self.pool.set_quality(self.ratings)
+        self._update_pool_label()
+
+    def _scores(self) -> dict:
+        return {p: q.score for p, q in self.ratings.items()}
+
+    def use_best_of_series(self) -> None:
+        drop = [p for p, q in self.ratings.items() if q.group is not None and not q.best_in_group and p not in self.project.excluded]
+        if not drop:
+            self.statusBar().showMessage("Keine Serien oder Dubletten in der Collage.", 5000)
+            return
+        self.change("Serien: nur bestes Foto", lambda: self.project.excluded.update(drop), relayout=True)
+        self.statusBar().showMessage(f"{len(drop)} ähnliche Fotos aus der Collage genommen (bleiben im Fotopool).", 8000)
+
+    def drop_flagged(self) -> None:
+        drop = [p for p, q in self.ratings.items() if (q.blurry or q.dark or q.bright) and p not in self.project.excluded]
+        if not drop:
+            self.statusBar().showMessage("Keine unscharfen oder fehlbelichteten Fotos in der Collage.", 5000)
+            return
+        self.change("Auffällige Fotos nicht verwenden", lambda: self.project.excluded.update(drop), relayout=True)
+        self.statusBar().showMessage(f"{len(drop)} Fotos aus der Collage genommen (bleiben im Fotopool).", 8000)
+
+    def _update_pool_label(self) -> None:
+        prj = self.project
+        n_all, n_used = len(prj.photos), len(prj.active_photos())
+        text = f"<b>{n_all}</b> Fotos, davon <b>{n_used}</b> in der Collage"
+        flagged = sum(1 for p, q in self.ratings.items() if p in set(prj.photos) and (q.blurry or q.dark or q.bright))
+        groups = {q.group for q in self.ratings.values() if q.group is not None}
+        if flagged or groups:
+            parts = []
+            if flagged:
+                parts.append(f"{flagged} auffällig")
+            if groups:
+                parts.append(f"{len(groups)} Serie{'n' if len(groups) != 1 else ''}")
+            text += f"<br><span style='color:#a15c00'>{' · '.join(parts)}</span>"
+        self.pool_label.setText(text)
 
     # ================================================================ canvas interaction
     def _on_crop(self, index: int, crop: Crop, final: bool, before: Crop | None, merge: bool) -> None:
@@ -853,6 +951,7 @@ class MainWindow(QMainWindow):
         self.change("Ordner aktualisiert", fn, relayout=True)
         for p in new:
             self.proxies.request(p)
+        self.analyze(new)
         self.pool.set_photos(self.project.photos, set(self.project.active_photos()), self.project.focus)
 
     def _ignore_folder_change(self) -> None:
@@ -869,6 +968,8 @@ class MainWindow(QMainWindow):
         self.project = Project(profile=profile, style=style, thresholds=th, quality=self.project.quality)
         self.project_path = None
         self.suggestions, self.suggestion_paths = [], []
+        self.ratings = {}
+        self.pool.set_quality({})
         self._ignored_files.clear()
         self.banner.hide()
         self._watch(None)
@@ -893,6 +994,8 @@ class MainWindow(QMainWindow):
         self.infos.update(infos)
         for p in infos:
             self.proxies.request(p)
+        self.ratings = {}
+        self.analyze(list(infos))
         self.undo.clear()
         self._watch(prj.watch_folder)
         self._sync_controls()
@@ -959,6 +1062,7 @@ class MainWindow(QMainWindow):
         self.infos.update(infos)
         for p in infos:
             self.proxies.request(p)
+        self.analyze(list(infos))
         self._refresh_all()
         rest = len(self.project.missing_files())
         QMessageBox.information(
@@ -1096,8 +1200,8 @@ class MainWindow(QMainWindow):
             self.canvas.refresh()
         self.canvas._bg.update()
         self.pool.update_state(set(prj.active_photos()), prj.focus)
-        n_all, n_used = len(prj.photos), len(prj.active_photos())
-        self.pool_label.setText(f"<b>{n_all}</b> Fotos, davon <b>{n_used}</b> in der Collage")
+        if not self._analysis_running:
+            self._update_pool_label()
         w, h = prj.profile.size_px
         self.profile_info.setText(f"{prj.profile.width_mm:g} × {prj.profile.height_mm:g} mm · {w} × {h} px")
         self.empty_hint.setVisible(not prj.photos)

@@ -11,6 +11,7 @@ from PySide6.QtWidgets import QAbstractItemView, QListWidget, QListWidgetItem, Q
 from .canvas import MIME_PHOTO
 
 THUMB = 112
+GROUP_COLORS = [QColor(c) for c in ("#1f6feb", "#d6336c", "#2b8a3e", "#e8590c", "#7048e8", "#0c8599", "#a61e4d")]
 ROLE_PATH = Qt.ItemDataRole.UserRole + 1
 
 
@@ -25,7 +26,7 @@ class PhotoPool(QListWidget):
         self.proxies = proxies
         self.setViewMode(QListWidget.ViewMode.IconMode)
         self.setIconSize(QSize(THUMB, THUMB))
-        self.setGridSize(QSize(THUMB + 14, THUMB + 30))
+        self.setGridSize(QSize(THUMB + 18, THUMB + 46))
         self.setResizeMode(QListWidget.ResizeMode.Adjust)
         self.setMovement(QListWidget.Movement.Static)
         self.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
@@ -36,6 +37,8 @@ class PhotoPool(QListWidget):
         self.setUniformItemSizes(True)
         self._items: dict[Path, QListWidgetItem] = {}
         self._state: dict[Path, tuple[bool, bool]] = {}
+        self._quality: dict = {}
+        self._collapse = False
         proxies.ready.connect(self._on_proxy)
         self.itemDoubleClicked.connect(lambda it: self.toggleUsed.emit([it.data(ROLE_PATH)]))
 
@@ -51,6 +54,22 @@ class PhotoPool(QListWidget):
             self._items[p] = item
             self._state[p] = (p in used, p in focus)
             self._update_icon(p)
+        self._apply_collapse()
+
+    def set_quality(self, quality: dict) -> None:
+        self._quality = quality
+        for p in self._items:
+            self._update_icon(p)
+        self._apply_collapse()
+
+    def set_collapse(self, collapse: bool) -> None:
+        self._collapse = collapse
+        self._apply_collapse()
+
+    def _apply_collapse(self) -> None:
+        for p, item in self._items.items():
+            q = self._quality.get(p)
+            item.setHidden(bool(self._collapse and q is not None and q.group is not None and not q.best_in_group))
 
     def update_state(self, used: set[Path], focus: set[Path]) -> None:
         for p in self._items:
@@ -90,6 +109,21 @@ class PhotoPool(QListWidget):
         if used:
             painter.drawLine(THUMB - 20, THUMB - 15, THUMB - 16, THUMB - 11)
             painter.drawLine(THUMB - 16, THUMB - 11, THUMB - 10, THUMB - 19)
+        q = self._quality.get(path)
+        if q is not None and q.group is not None:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(GROUP_COLORS[(q.group - 1) % len(GROUP_COLORS)])
+            painter.drawRect(0, 6, 5, THUMB - 12)
+        if q is not None and (q.blurry or q.dark or q.bright):
+            from PySide6.QtCore import QPointF
+            from PySide6.QtGui import QPolygonF
+
+            tri = QPolygonF([QPointF(THUMB - 15, 4), QPointF(THUMB - 3, 24), QPointF(THUMB - 27, 24)])
+            painter.setPen(QPen(QColor("white"), 1.5))
+            painter.setBrush(QColor("#e08a00"))
+            painter.drawPolygon(tri)
+            painter.setPen(QColor("white"))
+            painter.drawText(THUMB - 27, 9, 24, 15, Qt.AlignmentFlag.AlignCenter, "!")
         if focus:
             painter.setBrush(QColor(0, 0, 0, 160))
             painter.setPen(Qt.PenStyle.NoPen)
@@ -98,7 +132,20 @@ class PhotoPool(QListWidget):
             painter.drawText(4, 4, 22, 18, Qt.AlignmentFlag.AlignCenter, "★")
         painter.end()
         item.setIcon(QIcon(canvas))
-        item.setToolTip(f"{path}\n{'in der Collage' if used else 'nicht verwendet'}{' · Hauptbild' if focus else ''}")
+        text = path.name
+        tip = f"{path}\n{'in der Collage' if used else 'nicht verwendet'}{' · Hauptbild' if focus else ''}"
+        if q is not None:
+            short = [h for h in q.hints if not h.startswith("Serie")]
+            if q.group is not None:
+                short.append(f"Serie {q.group}{' ★' if q.best_in_group else ''}")
+            if short:
+                text += "\n" + ", ".join(short)
+            m = q.metrics
+            tip += f"\nQualität: {q.score:.0f}/100 (Schärfe {m.sharpness:.0f}, Helligkeit {m.mean:.0f})"
+            if q.hints:
+                tip += "\n" + "\n".join(q.hints)
+        item.setText(text)
+        item.setToolTip(tip)
 
     # drag out to the canvas ---------------------------------------
     def startDrag(self, actions) -> None:

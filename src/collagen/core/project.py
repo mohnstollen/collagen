@@ -45,12 +45,14 @@ class Project:
     def active_photos(self) -> list[Path]:
         return [p for p in self.photos if p not in self.excluded]
 
-    def add_photos(self, paths: list[Path], infos: dict[Path, PhotoInfo]) -> list[Path]:
+    def add_photos(
+        self, paths: list[Path], infos: dict[Path, PhotoInfo], scores: dict[Path, float] | None = None
+    ) -> list[Path]:
         """Add new photos to the pool (keeping the chosen order); returns those added."""
         known = set(self.photos)
         added = [Path(p) for p in paths if Path(p) not in known]
         self.photos.extend(added)
-        self.resort(infos)
+        self.resort(infos, scores)
         return added
 
     def remove_photos(self, paths: list[Path]) -> None:
@@ -62,10 +64,16 @@ class Project:
             self.crops.pop(p, None)
         self.cells = [c for c in self.cells if c.path not in gone]
 
-    def resort(self, infos: dict[Path, PhotoInfo]) -> None:
+    def resort(self, infos: dict[Path, PhotoInfo], scores: dict[Path, float] | None = None) -> None:
+        """Sort the pool by the chosen order; ``"quality"`` needs ``scores``."""
         known = [infos[p] for p in self.photos if p in infos]
         unknown = [p for p in self.photos if p not in infos]
-        self.photos = [i.path for i in sort_photos(known, self.order)] + unknown
+        if self.order == "quality":
+            scores = scores or {}
+            ordered = sorted(known, key=lambda i: (-scores.get(i.path, -1.0), i.path.name.lower()))
+        else:
+            ordered = sort_photos(known, self.order)
+        self.photos = [i.path for i in ordered] + unknown
 
     # ------------------------------------------------------------ layout
     def layout_request(self, infos: dict[Path, PhotoInfo]) -> tuple[LayoutRequest, list[Path]]:
