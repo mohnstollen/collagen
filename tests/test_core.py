@@ -1,0 +1,193 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from PIL import Image
+
+from conftest import make_photo
+from iccgen import display_p3_icc
+
+from collagen.core import units
+from collagen.core.layout import LayoutRequest, Rect, Thresholds, cell_dpi, crop_loss, suggest, zone_overlap
+from collagen.core.photos import expand_paths, load_image, read_info, scan_folder, sort_photos
+from collagen.core.profiles import Profile, ProfileStore, Zone, lidl_a3_portrait
+from collagen.core.render import Crop, Style, content_area, crop_box, export, render
+
+
+def test_mm_to_px_lidl():
+    p = lidl_a3_portrait()
+    assert p.size_px == (3608, 3735)
+    assert units.mm_to_px(25.4, 300) == 300
+
+
+def test_thresholds():
+    th = Thresholds()
+    assert th.status(250) == "green"
+    assert th.status(200) == "green"
+    assert th.status(150) == "yellow"
+    assert th.status(119) == "red"
+
+
+def test_profile_store_roundtrip(tmp_path):
+    store = ProfileStore(tmp_path)
+    names = [p.name for p in store.list()]
+    assert names == ["Lidl Fotos – Wandkalender A3 hoch"]
+    custom = Profile("Test 20x30", 200, 300, bleed_mm=2, zones=[Zone("Loch", "ellipse", 90, -10, 20, 20)])
+    store.save(custom)
+    loaded = store.get("Test 20x30")
+    assert loaded is not None and loaded.zones[0].kind == "ellipse"
+    assert loaded.size_px == (units.mm_to_px(204, 300), units.mm_to_px(304, 300))
+    with pytest.raises(ValueError):
+        store.save(lidl_a3_portrait())
+    assert store.delete("Test 20x30")
+
+
+def test_scan_and_sort(photo_dir):
+    (photo_dir / ".hidden.jpg").write_bytes(b"x")
+    (photo_dir / "notes.txt").write_text("x")
+    files = scan_folder(photo_dir)
+    assert [f.name for f in files] == ["a_quer.jpg", "b_hoch.jpg", "c_quer.jpg", "d_whatsapp.jpg", "e_hoch.png"]
+    photos = [read_info(f) for f in files]
+    by_date = [p.path.name for p in sort_photos(photos, "date")]
+    assert by_date[:4] == ["b_hoch.jpg", "d_whatsapp.jpg", "a_quer.jpg", "c_quer.jpg"]
+    assert len(expand_paths([photo_dir, files[0]])) == 5
+
+
+def test_exif_orientation(tmp_path):
+    path = make_photo(tmp_path / "rot.jpg", (600, 400), orientation=6)
+    info = read_info(path)
+    assert (info.width, info.height) == (400, 600)
+    img, scale = load_image(path)
+    assert img.size == (400, 600) and scale == pytest.approx(1.0)
+
+
+def test_heic_and_draft(tmp_path):
+    heic = make_photo(tmp_path / "iphone.heic", (800, 600), orientation=6)
+    info = read_info(heic)
+    img, _ = load_image(heic)
+    assert img.size == (info.width, info.height)
+    big = make_photo(tmp_path / "big.jpg", (4000, 3000))
+    small, scale = load_image(big, min_scale=0.1)
+    assert small.width >= 400 and scale < 0.5
+
+
+def test_display_p3_converted(tmp_path):
+    p3 = make_photo(tmp_path / "p3.png", (64, 64), color=(200, 100, 50), icc=display_p3_icc())
+    plain = make_photo(tmp_path / "plain.png", (64, 64), color=(200, 100, 50))
+    a, _ = load_image(p3)
+    b, _ = load_image(plain)
+    ra, ga, ba = a.resize((1, 1)).getpixel((0, 0))
+    rb, gb, bb = b.resize((1, 1)).getpixel((0, 0))
+    assert ra > rb and ba < bb  # P3 colours become more saturated in sRGB
+
+
+def test_crop_and_dpi():
+    assert crop_loss(1.5, 1.5) == 0
+    assert crop_loss(2.0, 1.0) == pytest.approx(0.5)
+    # 4032 px across 100 mm ≈ 1024 dpi
+    assert cell_dpi(4032, 3024, Rect(0, 0, 100, 75)) == pytest.approx(4032 / (100 / 25.4))
+    # zoom halves the resolution
+    assert cell_dpi(4032, 3024, Rect(0, 0, 100, 75), zoom=2) == pytest.approx(4032 / 2 / (100 / 25.4))
+    box = crop_box(4000, 3000, 1.0, Crop(zoom=1, cx=0.0, cy=0.5))
+    assert box == (0.0, 0.0, 3000.0, 3000.0)
+
+
+def test_zone_overlap():
+    z = [Zone("strip", "rect", 0, 0, 100, 10)]
+    assert zone_overlap(Rect(0, 0, 100, 100), z) == pytest.approx(0.1)
+    assert zone_overlap(Rect(0, 20, 100, 100), z) == 0
+
+
+def _request(sizes, area=Rect(0, 0, 300, 300), **kw):
+    return LayoutRequest([w / h for w, h in sizes], list(sizes), area, **kw)
+
+
+@pytest.mark.parametrize("n", [1, 2, 3, 5, 9, 16])
+@pytest.mark.parametrize("kind", ["auto", "grid", "mosaic", "hero"])
+def test_layouts_fill_area_without_overlap(n, kind):
+    sizes = [(4032, 3024) if i % 3 else (3024, 4032) for i in range(n)]
+    req = _request(sizes, gap=3)
+    layouts = suggest(req, kind)
+    assert layouts
+    for lay in layouts:
+        assert sorted(c.photo for c in lay.cells) == list(range(n))
+        for c in lay.cells:
+            r = c.rect
+            assert r.x >= -1e-6 and r.y >= -1e-6 and r.x + r.w <= 300 + 1e-6 and r.y + r.h <= 300 + 1e-6
+        for i, a in enumerate(lay.cells):
+            for b in lay.cells[i + 1 :]:
+                ox = min(a.rect.x + a.rect.w, b.rect.x + b.rect.w) - max(a.rect.x, b.rect.x)
+                oy = min(a.rect.y + a.rect.h, b.rect.y + b.rect.h) - max(a.rect.y, b.rect.y)
+                assert ox <= 1e-6 or oy <= 1e-6
+
+
+def test_seed_is_reproducible_and_varies():
+    sizes = [(4032, 3024), (3024, 4032), (4000, 2250), (1600, 1200), (1800, 2400), (4032, 3024)]
+    a = suggest(_request(sizes), seed=5)
+    b = suggest(_request(sizes), seed=5)
+    assert [x.signature() for x in a] == [x.signature() for x in b]
+    sigs = {suggest(_request(sizes), seed=s)[0].signature() for s in range(1, 8)}
+    assert len(sigs) > 1
+
+
+def test_focus_photo_gets_largest_cell():
+    sizes = [(4032, 3024)] * 5
+    req = _request(sizes, focus={3})
+    lay = suggest(req, "hero")[0]
+    largest = max(lay.cells, key=lambda c: c.rect.area)
+    assert largest.photo == 3
+
+
+def test_low_res_photo_gets_small_cell():
+    sizes = [(4032, 3024), (4032, 3024), (800, 600)]
+    lay = suggest(_request(sizes), "hero")[0]
+    small = next(c for c in lay.cells if c.photo == 2)
+    assert small.rect.area < max(c.rect.area for c in lay.cells)
+
+
+def test_keep_order_grid():
+    sizes = [(3000, 3000)] * 4
+    lay = suggest(_request(sizes, keep_order=True, columns=2), "grid")[0]
+    ordered = sorted(lay.cells, key=lambda c: (round(c.rect.y), c.rect.x))
+    assert [c.photo for c in ordered] == [0, 1, 2, 3]
+
+
+def test_render_and_export(photo_dir, tmp_path):
+    profile = Profile("Klein", 100, 80, dpi=150, bleed_mm=2)
+    photos = [read_info(p) for p in scan_folder(photo_dir)]
+    style = Style(gap_mm=2, margin_mm=0, border_mm=1, border_color="#000000", radius_mm=2)
+    req = LayoutRequest(
+        [p.aspect for p in photos],
+        [(p.width, p.height) for p in photos],
+        content_area(profile, style),
+        gap=2,
+        border=1,
+    )
+    lay = suggest(req)[0]
+    out = tmp_path / "out.jpg"
+    report = export(out, profile, lay, photos, style=style)
+    with Image.open(out) as im:
+        assert im.size == profile.size_px
+        assert im.mode == "RGB"
+        assert round(im.info["dpi"][0]) == 150
+        assert im.info.get("icc_profile")
+    assert report.worst is not None and report.worst.status == "green"
+    preview = render(profile, lay, photos, style=style, scale=0.25)
+    assert preview.width == round(profile.size_px[0] * 0.25)
+
+
+def test_export_png_and_background_kinds(photo_dir, tmp_path):
+    from collagen.core.render import Background
+
+    profile = Profile("Klein", 60, 40, dpi=100)
+    photos = [read_info(p) for p in scan_folder(photo_dir)][:2]
+    req = LayoutRequest([p.aspect for p in photos], [(p.width, p.height) for p in photos], Rect(5, 5, 50, 30))
+    lay = suggest(req)[0]
+    for bg in (Background("gradient", "#ff0000", "#0000ff"), Background("blur", blur_photo=1)):
+        out = tmp_path / f"{bg.kind}.png"
+        export(out, profile, lay, photos, style=Style(margin_mm=5, background=bg))
+        with Image.open(out) as im:
+            assert im.size == profile.size_px
+            corner = im.convert("RGB").getpixel((1, 1))
+            assert corner != (255, 255, 255)

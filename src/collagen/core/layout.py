@@ -1,0 +1,505 @@
+"""Automatic layouts: grid, justified mosaic and hero (main photo + others).
+
+All geometry is in mm, in the coordinate system of the final format (origin at the
+top-left trim corner; the bleed area has negative coordinates).
+"""
+
+from __future__ import annotations
+
+import itertools
+import math
+import random
+from dataclasses import dataclass, field
+
+from .profiles import Zone
+from .units import effective_dpi
+
+KINDS = ("grid", "mosaic", "hero")
+KIND_LABELS = {"auto": "Automatisch", "grid": "Raster", "mosaic": "Mosaik", "hero": "Hauptbild"}
+
+
+@dataclass
+class Rect:
+    x: float
+    y: float
+    w: float
+    h: float
+
+    @property
+    def aspect(self) -> float:
+        return self.w / self.h if self.h > 0 else 1.0
+
+    @property
+    def area(self) -> float:
+        return self.w * self.h
+
+    def inset(self, d: float) -> "Rect":
+        return Rect(self.x + d, self.y + d, max(0.0, self.w - 2 * d), max(0.0, self.h - 2 * d))
+
+    def transposed(self) -> "Rect":
+        return Rect(self.y, self.x, self.h, self.w)
+
+    def to_list(self) -> list[float]:
+        return [round(self.x, 4), round(self.y, 4), round(self.w, 4), round(self.h, 4)]
+
+    @classmethod
+    def from_list(cls, v) -> "Rect":
+        return cls(float(v[0]), float(v[1]), float(v[2]), float(v[3]))
+
+
+@dataclass
+class Cell:
+    rect: Rect
+    photo: int  # index into the photo list of the request
+
+
+@dataclass
+class Layout:
+    kind: str
+    cells: list[Cell]
+    score: float = 0.0
+    label: str = ""
+
+    def signature(self) -> tuple:
+        return tuple(sorted((round(c.rect.x, 1), round(c.rect.y, 1), round(c.rect.w, 1), round(c.rect.h, 1)) for c in self.cells))
+
+
+@dataclass
+class Thresholds:
+    green: float = 200.0
+    yellow: float = 120.0
+
+    def status(self, dpi: float) -> str:
+        if dpi >= self.green:
+            return "green"
+        if dpi >= self.yellow:
+            return "yellow"
+        return "red"
+
+
+@dataclass
+class LayoutRequest:
+    aspects: list[float]
+    pixel_sizes: list[tuple[int, int]]
+    area: Rect
+    gap: float = 3.0
+    border: float = 0.0
+    zones: list[Zone] = field(default_factory=list)
+    focus: set[int] = field(default_factory=set)
+    thresholds: Thresholds = field(default_factory=Thresholds)
+    keep_order: bool = False
+    columns: int | None = None  # fixed column count for the grid (None = automatic)
+
+    @property
+    def n(self) -> int:
+        return len(self.aspects)
+
+
+# ---------------------------------------------------------------- measures
+
+
+def crop_loss(photo_aspect: float, cell_aspect: float) -> float:
+    """Fraction of the photo cut away when it covers a cell of another aspect."""
+    if photo_aspect <= 0 or cell_aspect <= 0:
+        return 1.0
+    r = photo_aspect / cell_aspect
+    return 1.0 - min(r, 1.0 / r)
+
+
+def visible_pixels(pw: int, ph: int, cell_aspect: float) -> tuple[float, float]:
+    """Width/height in photo pixels of the region shown in a cell (cover fit, no zoom)."""
+    if pw / ph > cell_aspect:
+        return ph * cell_aspect, float(ph)
+    return float(pw), pw / cell_aspect
+
+
+def cell_dpi(pw: int, ph: int, rect: Rect, border: float = 0.0, zoom: float = 1.0) -> float:
+    inner = rect.inset(border)
+    if inner.w <= 0 or inner.h <= 0:
+        return float("inf")
+    vw, _ = visible_pixels(pw, ph, inner.aspect)
+    return effective_dpi(vw / max(zoom, 1e-6), inner.w)
+
+
+def zone_overlap(rect: Rect, zones: list[Zone], samples: int = 10) -> float:
+    """Approximate fraction of a rectangle covered by keep-out zones."""
+    if not zones or rect.w <= 0 or rect.h <= 0:
+        return 0.0
+    total = 0.0
+    sampled: list[Zone] = []
+    for z in zones:
+        ix0, iy0 = max(rect.x, z.x), max(rect.y, z.y)
+        ix1, iy1 = min(rect.x + rect.w, z.x + z.w), min(rect.y + rect.h, z.y + z.h)
+        if ix1 <= ix0 or iy1 <= iy0:
+            continue
+        if z.kind == "rect":
+            total += (ix1 - ix0) * (iy1 - iy0)
+        else:
+            sampled.append(z)
+    if sampled:
+        # sample only where no rectangular zone already counts (approximation)
+        hit = 0
+        for i in range(samples):
+            px = rect.x + (i + 0.5) / samples * rect.w
+            for j in range(samples):
+                py = rect.y + (j + 0.5) / samples * rect.h
+                if any(z.contains(px, py) for z in sampled):
+                    hit += 1
+        total += hit / (samples * samples) * rect.area
+    return min(1.0, total / rect.area)
+
+
+def _res_penalty(dpi: float, th: Thresholds) -> float:
+    if dpi >= th.green:
+        return 0.0
+    if dpi >= th.yellow:
+        return 0.5 * (th.green - dpi) / th.green
+    return 1.0 + (th.yellow - dpi) / th.yellow
+
+
+def score_layout(layout: Layout, req: LayoutRequest) -> float:
+    """Lower is better."""
+    cells = layout.cells
+    if not cells:
+        return float("inf")
+    crops, res, zones, areas = [], [], [], []
+    for c in cells:
+        crops.append(crop_loss(req.aspects[c.photo], c.rect.aspect))
+        pw, ph = req.pixel_sizes[c.photo]
+        res.append(_res_penalty(cell_dpi(pw, ph, c.rect, req.border), req.thresholds))
+        zones.append(zone_overlap(c.rect, req.zones))
+        areas.append(c.rect.area)
+    n = len(cells)
+    mean_area = sum(areas) / n
+    balance = max(0.0, 0.3 - min(areas) / mean_area) if n > 1 else 0.0
+    focus_pen = 0.0
+    if req.focus:
+        largest = max(cells, key=lambda c: c.rect.area).rect.area
+        for c in cells:
+            if c.photo in req.focus and c.rect.area < largest * 0.98:
+                focus_pen += 1.0
+    return (
+        3.0 * (sum(crops) / n + 0.5 * max(crops))
+        + 2.0 * (sum(res) / n + 0.5 * max(res))
+        + 2.0 * (sum(zones) / n + 0.5 * max(zones))
+        + 2.0 * balance
+        + 2.0 * focus_pen
+    )
+
+
+# ---------------------------------------------------------------- assignment
+
+
+def assign(photos: list[int], rects: list[Rect], req: LayoutRequest) -> list[Cell]:
+    """Assign photos to given rectangles, minimising crop and resolution penalties."""
+    largest = max(range(len(rects)), key=lambda i: rects[i].area) if rects else 0
+
+    def cost(p: int, r: int) -> float:
+        rect = rects[r]
+        pw, ph = req.pixel_sizes[p]
+        c = 3.0 * crop_loss(req.aspects[p], rect.aspect)
+        c += 2.0 * _res_penalty(cell_dpi(pw, ph, rect, req.border), req.thresholds)
+        if p in req.focus and r != largest:
+            c += 2.0 * (1.0 - rect.area / rects[largest].area)
+        return c
+
+    if req.keep_order:
+        order = sorted(range(len(rects)), key=lambda i: (round(rects[i].y, 1), rects[i].x))
+        return [Cell(rects[r], p) for p, r in zip(photos, order)]
+
+    m = len(photos)
+    matrix = [[cost(p, r) for r in range(m)] for p in photos]
+    # greedy start
+    pairs = sorted(((matrix[i][j], i, j) for i in range(m) for j in range(m)))
+    used_p, used_r, mapping = set(), set(), [0] * m
+    for _, i, j in pairs:
+        if i not in used_p and j not in used_r:
+            used_p.add(i)
+            used_r.add(j)
+            mapping[i] = j
+    # pairwise swap improvement
+    improved = True
+    while improved:
+        improved = False
+        for a in range(m):
+            for b in range(a + 1, m):
+                ra, rb = mapping[a], mapping[b]
+                if matrix[a][rb] + matrix[b][ra] < matrix[a][ra] + matrix[b][rb] - 1e-9:
+                    mapping[a], mapping[b] = rb, ra
+                    improved = True
+    return [Cell(rects[mapping[i]], photos[i]) for i in range(m)]
+
+
+# ---------------------------------------------------------------- grid
+
+
+def _row_patterns(n: int, rows: int, limit: int = 12) -> list[list[int]]:
+    base, extra = divmod(n, rows)
+    if base == 0:
+        return []
+    if extra == 0:
+        return [[base] * rows]
+    patterns = []
+    for combo in itertools.combinations(range(rows), extra):
+        patterns.append([base + (1 if i in combo else 0) for i in range(rows)])
+        if len(patterns) >= limit:
+            break
+    return patterns
+
+
+def grid_rects(counts: list[int], area: Rect, gap: float, vertical: bool = False) -> list[Rect]:
+    a = area.transposed() if vertical else area
+    rows = len(counts)
+    row_h = (a.h - gap * (rows - 1)) / rows
+    rects = []
+    y = a.y
+    for cnt in counts:
+        cw = (a.w - gap * (cnt - 1)) / cnt
+        x = a.x
+        for _ in range(cnt):
+            rects.append(Rect(x, y, cw, row_h))
+            x += cw + gap
+        y += row_h + gap
+    return [r.transposed() for r in rects] if vertical else rects
+
+
+def grid_candidates(req: LayoutRequest, photos: list[int], area: Rect) -> list[Layout]:
+    n = len(photos)
+    out = []
+    if req.columns:
+        cols = max(1, min(req.columns, n))
+        rows = math.ceil(n / cols)
+        counts = [cols] * (rows - 1) + [n - cols * (rows - 1)]
+        rects = grid_rects(counts, area, req.gap)
+        out.append(Layout("grid", assign(photos, rects, req), label=f"Raster {cols} Spalten"))
+        return out
+    for vertical in (False, True):
+        a = area.transposed() if vertical else area
+        r0 = math.sqrt(n * a.h / max(a.w, 1e-6))
+        rows_range = range(max(1, math.floor(r0) - 1), min(n, math.ceil(r0) + 1) + 1)
+        for rows in rows_range:
+            for counts in _row_patterns(n, rows):
+                rects = grid_rects(counts, area, req.gap, vertical)
+                if any(r.w <= 0 or r.h <= 0 for r in rects):
+                    continue
+                out.append(Layout("grid", assign(photos, rects, req), label="Raster"))
+    return out
+
+
+# ---------------------------------------------------------------- justified mosaic
+
+
+def _partition(aspects: list[float], width: float, height: float, gap: float, k: int) -> list[int] | None:
+    """Split an ordered sequence into k rows of similar height; returns row lengths."""
+    n = len(aspects)
+    if k > n:
+        return None
+    target = (height - gap * (k - 1)) / k
+    if target <= 0:
+        return None
+    prefix = [0.0]
+    for a in aspects:
+        prefix.append(prefix[-1] + a)
+    INF = float("inf")
+
+    def row_cost(i: int, j: int) -> float:  # items i..j-1
+        m = j - i
+        usable = width - gap * (m - 1)
+        if usable <= 0:
+            return INF
+        h = usable / (prefix[j] - prefix[i])
+        return math.log(h / target) ** 2
+
+    best = [[INF] * (n + 1) for _ in range(k + 1)]
+    back = [[0] * (n + 1) for _ in range(k + 1)]
+    best[0][0] = 0.0
+    for r in range(1, k + 1):
+        for j in range(r, n + 1):
+            for i in range(r - 1, j):
+                if best[r - 1][i] == INF:
+                    continue
+                c = best[r - 1][i] + row_cost(i, j)
+                if c < best[r][j]:
+                    best[r][j] = c
+                    back[r][j] = i
+    if best[k][n] == INF:
+        return None
+    lengths, j = [], n
+    for r in range(k, 0, -1):
+        i = back[r][j]
+        lengths.append(j - i)
+        j = i
+    return lengths[::-1]
+
+
+def justified_rects(aspects: list[float], area: Rect, gap: float, k: int, vertical: bool = False) -> list[Rect] | None:
+    a = area.transposed() if vertical else area
+    asp = [1.0 / x for x in aspects] if vertical else list(aspects)
+    lengths = _partition(asp, a.w, a.h, gap, k)
+    if lengths is None:
+        return None
+    rows, idx = [], 0
+    for m in lengths:
+        items = asp[idx : idx + m]
+        h = (a.w - gap * (m - 1)) / sum(items)
+        rows.append((items, h))
+        idx += m
+    total_h = sum(h for _, h in rows)
+    s = (a.h - gap * (k - 1)) / total_h
+    rects = []
+    y = a.y
+    for items, h in rows:
+        x = a.x
+        usable = a.w - gap * (len(items) - 1)
+        hs = h * s
+        for it in items:
+            w = usable * it / sum(items)
+            rects.append(Rect(x, y, w, hs))
+            x += w + gap
+        y += hs + gap
+    return [r.transposed() for r in rects] if vertical else rects
+
+
+def _orders(photos: list[int], req: LayoutRequest, rng: random.Random, shuffles: int) -> list[list[int]]:
+    orders = [list(photos)]
+    if req.keep_order or len(photos) < 2:
+        return orders
+    orders.append(sorted(photos, key=lambda p: req.aspects[p]))
+    orders.append(sorted(photos, key=lambda p: -req.aspects[p]))
+    seen = {tuple(o) for o in orders}
+    attempts = 0
+    while len(orders) < shuffles + 3 and attempts < shuffles * 4:
+        attempts += 1
+        o = list(photos)
+        rng.shuffle(o)
+        if tuple(o) not in seen:
+            seen.add(tuple(o))
+            orders.append(o)
+    return orders
+
+
+def _row_range(asp: list[float], area: Rect, vertical: bool, spread: int = 2) -> range:
+    """Plausible row counts for a justified layout (around the ideal value)."""
+    n = len(asp)
+    a = area.transposed() if vertical else area
+    mean = sum((1.0 / x) if vertical else x for x in asp) / n
+    k0 = round(math.sqrt(max(n * mean * a.h / max(a.w, 1e-6), 1e-6)))
+    return range(max(1, k0 - spread), min(n, k0 + spread) + 1)
+
+
+def mosaic_candidates(
+    req: LayoutRequest, photos: list[int], area: Rect, rng: random.Random, shuffles: int = 16, kind: str = "mosaic"
+) -> list[Layout]:
+    n = len(photos)
+    out = []
+    for vertical in (False, True):
+        for order in _orders(photos, req, rng, shuffles):
+            asp = [req.aspects[p] for p in order]
+            for k in _row_range(asp, area, vertical):
+                rects = justified_rects(asp, area, req.gap, k, vertical)
+                if rects is None:
+                    continue
+                out.append(Layout(kind, [Cell(r, p) for r, p in zip(rects, order)], label="Mosaik"))
+    return out
+
+
+# ---------------------------------------------------------------- hero
+
+
+def _split(area: Rect, side: str, size: float, gap: float) -> tuple[Rect, Rect]:
+    if side == "left":
+        return Rect(area.x, area.y, size, area.h), Rect(area.x + size + gap, area.y, area.w - size - gap, area.h)
+    if side == "right":
+        return Rect(area.x + area.w - size, area.y, size, area.h), Rect(area.x, area.y, area.w - size - gap, area.h)
+    if side == "top":
+        return Rect(area.x, area.y, area.w, size), Rect(area.x, area.y + size + gap, area.w, area.h - size - gap)
+    return Rect(area.x, area.y + area.h - size, area.w, size), Rect(area.x, area.y, area.w, area.h - size - gap)
+
+
+def hero_candidates(req: LayoutRequest, photos: list[int], area: Rect, rng: random.Random) -> list[Layout]:
+    n = len(photos)
+    if n < 2:
+        return []
+    focus = [p for p in photos if p in req.focus]
+    if focus:
+        heroes = focus[:1]
+    else:
+        heroes = sorted(photos, key=lambda p: -(req.pixel_sizes[p][0] * req.pixel_sizes[p][1]))[:3]
+    out = []
+    for hero in heroes:
+        rest = [p for p in photos if p != hero]
+        a = req.aspects[hero]
+        for side in ("left", "right", "top", "bottom"):
+            horizontal = side in ("left", "right")
+            full = area.w if horizontal else area.h
+            exact = area.h * a if horizontal else area.w / a
+            sizes = {round(full * f, 3) for f in (0.5, 0.6, 0.67)}
+            if 0.4 * full <= exact <= 0.8 * full:
+                sizes.add(round(exact, 3))
+            for size in sorted(sizes):
+                hero_rect, rest_rect = _split(area, side, size, req.gap)
+                if rest_rect.w <= 0 or rest_rect.h <= 0:
+                    continue
+                for sub in mosaic_candidates(req, rest, rest_rect, rng, shuffles=3):
+                    cells = [Cell(hero_rect, hero)] + sub.cells
+                    out.append(Layout("hero", cells, label="Hauptbild"))
+    return out
+
+
+# ---------------------------------------------------------------- engine
+
+
+def single_layout(req: LayoutRequest, photos: list[int], area: Rect) -> list[Layout]:
+    return [Layout("grid", [Cell(area, photos[0])], label="Einzelbild")]
+
+
+def suggest(req: LayoutRequest, kind: str = "auto", seed: int = 0, count: int = 6) -> list[Layout]:
+    """Return up to ``count`` distinct layouts, best first.
+
+    ``seed`` makes "Neu würfeln" reproducible: the same seed always yields the same
+    suggestions; seed 0 returns the plain best-scored results.
+    """
+    rng = random.Random(seed)
+    photos = list(range(req.n))
+    if not photos:
+        return []
+    area = req.area
+    if len(photos) == 1:
+        cands = single_layout(req, photos, area)
+    else:
+        cands = []
+        if kind in ("auto", "grid"):
+            cands += grid_candidates(req, photos, area)
+        if kind in ("auto", "mosaic"):
+            cands += mosaic_candidates(req, photos, area, rng)
+        if kind in ("auto", "hero"):
+            cands += hero_candidates(req, photos, area, rng)
+    for c in cands:
+        c.score = score_layout(c, req)
+    if seed:
+        jitter = random.Random(seed * 7919 + 1)
+        keyed = [(c.score * (1.0 + jitter.uniform(0.0, 0.35)), i) for i, c in enumerate(cands)]
+    else:
+        keyed = [(c.score, i) for i, c in enumerate(cands)]
+    keyed.sort()
+    ordered = [cands[i] for _, i in keyed]
+    result: list[Layout] = []
+    seen: set = set()
+
+    def take(c: Layout) -> None:
+        sig = c.signature()
+        if sig not in seen:
+            seen.add(sig)
+            result.append(c)
+
+    if kind == "auto":  # best of every kind first, so the suggestions differ visibly
+        best_per_kind: dict[str, Layout] = {}
+        for c in ordered:
+            best_per_kind.setdefault(c.kind, c)
+        for c in sorted(best_per_kind.values(), key=lambda c: ordered.index(c)):
+            take(c)
+    for c in ordered:
+        if len(result) >= count:
+            break
+        take(c)
+    return result[:count]

@@ -1,0 +1,328 @@
+"""Rendering a collage to an image and exporting it for print."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Callable
+
+import numpy as np
+from PIL import Image, ImageDraw, ImageFilter
+
+from .layout import Layout, Rect, Thresholds, cell_dpi, visible_pixels
+from .photos import SRGB_ICC_BYTES, PhotoInfo, load_image
+from .profiles import Profile
+from .units import mm_to_px_f
+
+
+@dataclass
+class Crop:
+    """Visible section of a photo inside its cell.
+
+    ``zoom`` >= 1 magnifies relative to "cover" fit; ``cx``/``cy`` is the centre of
+    the visible section in relative photo coordinates (0..1).
+    """
+
+    zoom: float = 1.0
+    cx: float = 0.5
+    cy: float = 0.5
+
+
+@dataclass
+class Background:
+    kind: str = "color"  # color | gradient | image | blur
+    color: str = "#ffffff"
+    color2: str = "#dddddd"
+    angle: float = 90.0  # gradient direction in degrees, 90 = top to bottom
+    image: str | None = None  # path for kind == "image"
+    blur_photo: int = 0  # photo index for kind == "blur"
+    blur_radius_mm: float = 8.0
+
+
+@dataclass
+class Style:
+    gap_mm: float = 3.0
+    margin_mm: float = 0.0
+    border_mm: float = 0.0
+    border_color: str = "#ffffff"
+    radius_mm: float = 0.0
+    background: Background = field(default_factory=Background)
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "Style":
+        bg = Background(**d.get("background", {}))
+        fields = {k: v for k, v in d.items() if k != "background"}
+        return cls(background=bg, **fields)
+
+
+def content_area(profile: Profile, style: Style) -> Rect:
+    """The area the layout fills, in mm (trim coordinates).
+
+    Without an outer margin the photos run into the bleed; with a margin they are
+    inset from the trim edge.
+    """
+    if style.margin_mm <= 0:
+        b = profile.bleed_mm
+        return Rect(-b, -b, profile.canvas_width_mm, profile.canvas_height_mm)
+    m = style.margin_mm
+    return Rect(m, m, profile.width_mm - 2 * m, profile.height_mm - 2 * m)
+
+
+def crop_box(pw: float, ph: float, cell_aspect: float, crop: Crop) -> tuple[float, float, float, float]:
+    """Visible box (x0, y0, x1, y1) in photo pixel coordinates."""
+    vw, vh = visible_pixels(pw, ph, cell_aspect)
+    zoom = max(1.0, crop.zoom)
+    vw, vh = vw / zoom, vh / zoom
+    x0 = min(max(crop.cx * pw - vw / 2, 0.0), pw - vw)
+    y0 = min(max(crop.cy * ph - vh / 2, 0.0), ph - vh)
+    return x0, y0, x0 + vw, y0 + vh
+
+
+def clamp_crop(pw: float, ph: float, cell_aspect: float, crop: Crop) -> Crop:
+    """Return a crop whose centre keeps the visible box inside the photo."""
+    x0, y0, x1, y1 = crop_box(pw, ph, cell_aspect, crop)
+    return Crop(max(1.0, crop.zoom), (x0 + x1) / 2 / pw, (y0 + y1) / 2 / ph)
+
+
+def hex_to_rgb(value: str) -> tuple[int, int, int]:
+    v = value.strip().lstrip("#")
+    if len(v) == 3:
+        v = "".join(ch * 2 for ch in v)
+    return int(v[0:2], 16), int(v[2:4], 16), int(v[4:6], 16)
+
+
+class PxMapper:
+    """Maps mm (trim coordinates) to canvas pixels."""
+
+    def __init__(self, profile: Profile, scale: float = 1.0):
+        self.dpi = profile.dpi * scale
+        self.bleed = profile.bleed_mm
+        full_w, full_h = profile.size_px
+        self.size = (max(1, round(full_w * scale)), max(1, round(full_h * scale)))
+
+    def x(self, mm: float) -> int:
+        return round(mm_to_px_f(mm + self.bleed, self.dpi))
+
+    def y(self, mm: float) -> int:
+        return round(mm_to_px_f(mm + self.bleed, self.dpi))
+
+    def rect(self, r: Rect) -> tuple[int, int, int, int]:
+        return self.x(r.x), self.y(r.y), self.x(r.x + r.w), self.y(r.y + r.h)
+
+    def length(self, mm: float) -> float:
+        return mm_to_px_f(mm, self.dpi)
+
+
+def _gradient(size: tuple[int, int], c1: str, c2: str, angle: float) -> Image.Image:
+    w, h = size
+    a = np.deg2rad(angle)
+    dx, dy = np.cos(a), np.sin(a)
+    xs = np.linspace(-0.5, 0.5, w, dtype=np.float32)
+    ys = np.linspace(-0.5, 0.5, h, dtype=np.float32)
+    t = xs[None, :] * dx + ys[:, None] * dy
+    span = abs(dx) * 0.5 + abs(dy) * 0.5
+    t = (t + span) / (2 * span) if span > 0 else np.zeros_like(t)
+    a1 = np.array(hex_to_rgb(c1), dtype=np.float32)
+    a2 = np.array(hex_to_rgb(c2), dtype=np.float32)
+    arr = a1[None, None, :] * (1 - t[..., None]) + a2[None, None, :] * t[..., None]
+    return Image.fromarray(np.clip(arr + 0.5, 0, 255).astype(np.uint8), "RGB")
+
+
+def _cover(img: Image.Image, size: tuple[int, int]) -> Image.Image:
+    w, h = size
+    x0, y0, x1, y1 = crop_box(img.width, img.height, w / h, Crop())
+    return img.resize((w, h), Image.Resampling.LANCZOS, box=(x0, y0, x1, y1))
+
+
+def render_background(
+    size: tuple[int, int], bg: Background, photos: list[PhotoInfo], px_per_mm: float, proxy_loader=None
+) -> Image.Image:
+    if bg.kind == "gradient":
+        return _gradient(size, bg.color, bg.color2, bg.angle)
+    if bg.kind in ("image", "blur"):
+        src = None
+        try:
+            if bg.kind == "image" and bg.image:
+                src, _ = load_image(Path(bg.image), min_scale=0.25)
+            elif bg.kind == "blur" and photos:
+                info = photos[min(max(bg.blur_photo, 0), len(photos) - 1)]
+                src = proxy_loader(info) if proxy_loader else load_image(info.path, min_scale=0.125)[0]
+        except OSError:
+            src = None
+        if src is not None:
+            src = src.convert("RGB")
+            if bg.kind == "blur":
+                small = (max(1, size[0] // 8), max(1, size[1] // 8))
+                img = _cover(src, small)
+                img = img.filter(ImageFilter.GaussianBlur(max(1.0, bg.blur_radius_mm * px_per_mm / 8)))
+                return img.resize(size, Image.Resampling.BICUBIC)
+            return _cover(src, size)
+    return Image.new("RGB", size, hex_to_rgb(bg.color))
+
+
+def _rounded_mask(size: tuple[int, int], radius: float) -> Image.Image:
+    w, h = size
+    ss = 2
+    mask = Image.new("L", (w * ss, h * ss), 0)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, w * ss - 1, h * ss - 1), radius=radius * ss, fill=255)
+    return mask.resize(size, Image.Resampling.LANCZOS)
+
+
+ImageSource = Callable[[PhotoInfo, float], tuple[Image.Image, float]]
+
+
+def _default_source(info: PhotoInfo, min_scale: float) -> tuple[Image.Image, float]:
+    return load_image(info.path, min_scale=min_scale)
+
+
+def render(
+    profile: Profile,
+    layout: Layout,
+    photos: list[PhotoInfo],
+    crops: dict[int, Crop] | None = None,
+    style: Style | None = None,
+    scale: float = 1.0,
+    source: ImageSource | None = None,
+    progress: Callable[[int, int], None] | None = None,
+) -> Image.Image:
+    """Render the collage. ``scale`` < 1 gives a smaller preview.
+
+    ``crops`` maps the cell index to its crop; ``source`` loads a photo at a given
+    minimum scale (defaults to loading the original).
+    """
+    style = style or Style()
+    crops = crops or {}
+    source = source or _default_source
+    pm = PxMapper(profile, scale)
+    px_per_mm = pm.length(1.0)
+    canvas = render_background(pm.size, style.background, photos, px_per_mm)
+
+    total = len(layout.cells)
+    for idx, cell in enumerate(layout.cells):
+        info = photos[cell.photo]
+        x0, y0, x1, y1 = pm.rect(cell.rect)
+        cw, ch = x1 - x0, y1 - y0
+        if cw <= 0 or ch <= 0:
+            continue
+        border = round(pm.length(style.border_mm))
+        radius = pm.length(style.radius_mm)
+        iw, ih = cw - 2 * border, ch - 2 * border
+        if iw <= 0 or ih <= 0:
+            continue
+
+        crop = crops.get(idx, Crop())
+        bx0, by0, bx1, by1 = crop_box(info.width, info.height, iw / ih, crop)
+        needed = iw / max(bx1 - bx0, 1e-6)
+        img, got = source(info, min(1.0, needed))
+        k = img.width / info.width  # actual scale of the loaded image
+        box = (bx0 * k, by0 * k, bx1 * k, by1 * k)
+        tile = img.convert("RGB").resize((iw, ih), Image.Resampling.LANCZOS, box=box, reducing_gap=3.0)
+        del img
+
+        if border > 0:
+            frame = Image.new("RGB", (cw, ch), hex_to_rgb(style.border_color))
+            inner_mask = _rounded_mask((iw, ih), max(0.0, radius - border)) if radius > border else None
+            frame.paste(tile, (border, border), inner_mask)
+            tile = frame
+        mask = _rounded_mask((cw, ch), radius) if radius > 0.5 else None
+        canvas.paste(tile, (x0, y0), mask)
+        if progress:
+            progress(idx + 1, total)
+    return canvas
+
+
+@dataclass
+class PhotoReport:
+    path: Path
+    dpi: float
+    status: str
+
+
+@dataclass
+class ExportReport:
+    path: Path
+    width_px: int
+    height_px: int
+    dpi: int
+    width_mm: float
+    height_mm: float
+    file_size: int
+    photos: list[PhotoReport]
+
+    @property
+    def worst(self) -> PhotoReport | None:
+        return min(self.photos, key=lambda p: p.dpi) if self.photos else None
+
+    def text(self) -> str:
+        lines = [
+            f"Datei:      {self.path}",
+            f"Größe:      {self.width_px} × {self.height_px} px  ({self.width_mm:.2f} × {self.height_mm:.2f} mm bei {self.dpi} dpi)",
+            f"Dateigröße: {self.file_size / 1e6:.1f} MB",
+        ]
+        w = self.worst
+        if w:
+            label = {"green": "grün", "yellow": "gelb", "red": "rot"}[w.status]
+            lines.append(f"Schlechtestes Foto: {w.path.name} – {w.dpi:.0f} dpi ({label})")
+        return "\n".join(lines)
+
+
+def photo_reports(
+    layout: Layout, photos: list[PhotoInfo], crops: dict[int, Crop], style: Style, th: Thresholds
+) -> list[PhotoReport]:
+    out = []
+    for idx, cell in enumerate(layout.cells):
+        info = photos[cell.photo]
+        crop = crops.get(idx, Crop())
+        dpi = cell_dpi(info.width, info.height, cell.rect, style.border_mm, crop.zoom)
+        out.append(PhotoReport(info.path, dpi, th.status(dpi)))
+    return out
+
+
+def save_image(img: Image.Image, path: Path, dpi: int, fmt: str | None = None, quality: int = 95) -> None:
+    """Save in sRGB with embedded ICC profile and dpi metadata (atomic write)."""
+    path = Path(path)
+    fmt = (fmt or path.suffix.lstrip(".")).upper()
+    if fmt == "JPG":
+        fmt = "JPEG"
+    tmp = path.with_name(f".{path.name}.tmp")
+    if fmt == "JPEG":
+        img.convert("RGB").save(
+            tmp, "JPEG", quality=quality, subsampling=0, optimize=True, dpi=(dpi, dpi), icc_profile=SRGB_ICC_BYTES
+        )
+    elif fmt == "PNG":
+        img.convert("RGB").save(tmp, "PNG", dpi=(dpi, dpi), icc_profile=SRGB_ICC_BYTES, optimize=False)
+    else:
+        raise ValueError(f"Nicht unterstütztes Format: {fmt}")
+    os.replace(tmp, path)
+
+
+def export(
+    path: Path,
+    profile: Profile,
+    layout: Layout,
+    photos: list[PhotoInfo],
+    crops: dict[int, Crop] | None = None,
+    style: Style | None = None,
+    quality: int = 95,
+    thresholds: Thresholds | None = None,
+    progress: Callable[[int, int], None] | None = None,
+) -> ExportReport:
+    style = style or Style()
+    crops = crops or {}
+    img = render(profile, layout, photos, crops, style, progress=progress)
+    save_image(img, Path(path), profile.dpi, quality=quality)
+    reports = photo_reports(layout, photos, crops, style, thresholds or Thresholds())
+    return ExportReport(
+        path=Path(path),
+        width_px=img.width,
+        height_px=img.height,
+        dpi=profile.dpi,
+        width_mm=profile.canvas_width_mm,
+        height_mm=profile.canvas_height_mm,
+        file_size=Path(path).stat().st_size,
+        photos=reports,
+    )

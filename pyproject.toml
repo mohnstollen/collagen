@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "collagen"
+version = "0.1.0"
+description = "Druckfertige Foto-Collagen für Kalender (Linux-Desktop)"
+requires-python = ">=3.11"
+dependencies = [
+    "Pillow>=10.0",
+    "pillow-heif>=0.16",
+    "numpy>=1.24",
+    "PySide6>=6.5",
+    "opencv-python-headless>=4.8",
+    "ImageHash>=4.3",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=7"]
+
+[project.scripts]
+collagen = "collagen.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+collagen = ["data/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
