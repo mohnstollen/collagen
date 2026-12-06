@@ -15,6 +15,8 @@ from PySide6.QtGui import (
     QColor,
     QIcon,
     QKeySequence,
+    QLinearGradient,
+    QPainter,
     QPixmap,
     QUndoCommand,
     QUndoStack,
@@ -58,7 +60,10 @@ from ..core.calendar import (
     load_document,
     page_stem,
 )
+from ..core.adjust import Adjust
 from ..core.deco import DECO
+from ..core.palette import SEASON, dominant_colors, suggestions
+from ..core.styles import StyleStore, apply_template
 from ..core.layout import FREE_KINDS, KIND_LABELS, KINDS, Layout, suggest
 from ..core.shapes import CUSTOM_SUFFIXES, SHAPES, ShapeSpec, check_custom
 from ..core.photos import expand_paths, scan_folder
@@ -71,6 +76,8 @@ from .canvas import STATUS_COLORS, STATUS_LABELS, CanvasView
 from .pool import PhotoPool
 from .profiledialog import ProfileDialog
 from .selectdialog import AutoSelectDialog, confirm_many
+from .adjustui import AdjustPanel, PhotoAdjustDialog
+from .adjusted import qimage_to_array
 from .theme import THEMES, apply_theme, muted_style, warn_color
 from .proxies import ProxyCache
 from .thumbs import crop_source, layout_pixmap
@@ -136,6 +143,7 @@ def mm_spin(maximum: float = 100.0, step: float = 0.5) -> QDoubleSpinBox:
 
 
 MERGE_CROP, MERGE_GAP, MERGE_MARGIN, MERGE_BORDER, MERGE_RADIUS, MERGE_ANGLE, MERGE_TH, MERGE_QUALITY, MERGE_BLUR = range(1, 10)
+MERGE_ADJUST = 20
 
 
 class MainWindow(QMainWindow):
@@ -143,6 +151,7 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.settings = QSettings("collagen", "collagen")
         self.store = ProfileStore()
+        self.styles = StyleStore()
         self.proxies = ProxyCache(self)
         self.thumbs = ProxyCache(self, size=320, max_bytes=200_000_000)  # page previews
         self.project = Project()
@@ -187,6 +196,7 @@ class MainWindow(QMainWindow):
         self._build_ui()
         self._build_menus()
         self._connect()
+        self._fill_styles()
         self._apply_theme()
         self._sync_controls()
         self._refresh_all()
@@ -374,6 +384,16 @@ class MainWindow(QMainWindow):
 
         g_sty = QGroupBox("Gestaltung")
         sf = QFormLayout(g_sty)
+        self.style_combo = QComboBox()
+        self.style_combo.setToolTip("Stilvorlage: Abstände, Rahmen, Schatten, Deko, Hintergrund und Filter auf einmal")
+        self.style_save_btn = QPushButton("Speichern …")
+        self.style_save_btn.setToolTip("Die aktuelle Gestaltung als eigene Vorlage speichern")
+        self.style_del_btn = QPushButton("Löschen")
+        srow = QHBoxLayout()
+        srow.addWidget(self.style_save_btn)
+        srow.addWidget(self.style_del_btn)
+        sf.addRow("Vorlage", self.style_combo)
+        sf.addRow("", srow)
         self.gap = mm_spin(50)
         self.margin = mm_spin(80)
         self.border = mm_spin(30, 0.5)
@@ -403,6 +423,9 @@ class MainWindow(QMainWindow):
         self.bg_angle.setKeyboardTracking(False)
         self.bg_image_btn = QPushButton("Bild wählen …")
         self.bg_blur_btn = QPushButton("Foto des gewählten Felds verwenden")
+        self.palette_btn = QPushButton("Farben aus den Fotos …")
+        self.palette_btn.setToolTip("Hintergrund-, Verlaufs- und Rahmenfarben, die zu den Fotos passen,\n"
+                                    "und Farben der Jahreszeit (im Kalender)")
         crow = QHBoxLayout()
         crow.addWidget(self.bg_color)
         crow.addWidget(self.bg_color2)
@@ -419,7 +442,16 @@ class MainWindow(QMainWindow):
         sf.addRow(self.bg_colors_label, crow)
         sf.addRow(self.bg_image_btn)
         sf.addRow(self.bg_blur_btn)
+        sf.addRow(self.palette_btn)
         rl.addWidget(g_sty)
+
+        self.g_adj = QGroupBox("Bildkorrektur (alle Fotos)")
+        self.g_adj.setToolTip("Einheitlicher Filter und Korrektur für alle Fotos – im Kalender für alle Seiten.\n"
+                              "Einzelne Fotos: Rechtsklick → „Foto korrigieren …“")
+        al = QVBoxLayout(self.g_adj)
+        self.adjust_panel = AdjustPanel()
+        al.addWidget(self.adjust_panel)
+        rl.addWidget(self.g_adj)
 
         g_amp = QGroupBox("Auflösung")
         af = QFormLayout(g_amp)
@@ -509,6 +541,7 @@ class MainWindow(QMainWindow):
         act(m, "Foto aus der Collage nehmen", self.remove_selected_cell, QKeySequence.StandardKey.Delete)
         act(m, "Als Hauptbild markieren (an/aus)", self.toggle_focus_selected, "H")
         act(m, "Feld sperren / entsperren", self.toggle_lock_selected, "L")
+        act(m, "Foto korrigieren …", self.adjust_selected, "K")
         self.act_free = act(m, "Freiform: Fotos frei verschieben, skalieren, drehen", self.set_freeform, "F")
         self.act_free.setCheckable(True)
         act(m, "Ganz nach vorne", lambda: self.restack_selected(True), "Ctrl+]")
@@ -587,6 +620,7 @@ class MainWindow(QMainWindow):
         self.angle_spin.valueChanged.connect(self._on_angle)
         self.shadow.toggled.connect(lambda v: self._style_change("Schatten", "shadow", v, -1))
         self.deco_combo.activated.connect(lambda _i: self._on_deco())
+        self.adjust_panel.changed.connect(self._on_adjust)
         self.smart_crop.toggled.connect(lambda v: self._style_change("Smart Crop", "smart_crop", v, -1))
         self.keep_order.toggled.connect(self._on_keep_order)
         self.order_combo.activated.connect(self._on_order)
@@ -606,6 +640,10 @@ class MainWindow(QMainWindow):
         self.bg_angle.valueChanged.connect(lambda v: self._bg_change("Verlaufsrichtung", "angle", float(v), MERGE_ANGLE))
         self.bg_image_btn.clicked.connect(self._choose_bg_image)
         self.bg_blur_btn.clicked.connect(self._bg_from_selected)
+        self.palette_btn.clicked.connect(self.show_palette_menu)
+        self.style_combo.activated.connect(lambda _i: self.apply_style_template(self.style_combo.currentData()))
+        self.style_save_btn.clicked.connect(self.save_style_template)
+        self.style_del_btn.clicked.connect(self.delete_style_template)
         self.th_green.valueChanged.connect(lambda v: self._threshold_change("green", v))
         self.th_yellow.valueChanged.connect(lambda v: self._threshold_change("yellow", v))
         self.quality.valueChanged.connect(lambda v: self.change("JPEG-Qualität", lambda: setattr(self.project, "quality", v), MERGE_QUALITY))
@@ -893,6 +931,152 @@ class MainWindow(QMainWindow):
 
             self.change("Hintergrundbild", fn)
             self._sync_controls()
+
+    # ================================================================ style templates
+    def _fill_styles(self, select: str | None = None) -> None:
+        self.style_combo.blockSignals(True)
+        self.style_combo.clear()
+        self.style_combo.addItem("— Vorlage wählen —", None)
+        own = False
+        for name, _style, builtin in self.styles.list():
+            if not builtin and not own:
+                self.style_combo.insertSeparator(self.style_combo.count())
+                own = True
+            self.style_combo.addItem(name if builtin else f"{name} (eigene)", name)
+        self.style_combo.setCurrentIndex(max(0, self.style_combo.findData(select)) if select else 0)
+        self.style_combo.blockSignals(False)
+        self._update_style_buttons()
+
+    def _update_style_buttons(self) -> None:
+        name = self.style_combo.currentData()
+        builtin = {n for n, _s, b in self.styles.list() if b}
+        self.style_del_btn.setEnabled(bool(name) and name not in builtin)
+
+    def apply_style_template(self, name: str | None) -> None:
+        """Apply a style template (in a calendar: to all pages)."""
+        self._update_style_buttons()
+        if not name:
+            return
+        template = self.styles.get(name)
+        if template is None:
+            return
+        new = apply_template(self.project.style, template)
+        relayout = (new.gap_mm, new.margin_mm, new.border_mm) != (
+            self.project.style.gap_mm, self.project.style.margin_mm, self.project.style.border_mm)
+
+        def fn():
+            self.project.style = new
+
+        self.change(f"Stilvorlage „{name}“", fn, relayout=relayout)
+        self._sync_controls()
+        self.canvas.rebuild()
+        where = " auf allen Kalenderseiten" if self.calendar is not None else ""
+        self.statusBar().showMessage(f"Stilvorlage „{name}“{where} angewendet (Rückgängig mit Strg+Z).", 8000)
+
+    def save_style_template(self) -> None:
+        name, ok = QInputDialog.getText(self, "Stilvorlage speichern",
+                                        "Name der Vorlage (Abstände, Rahmen, Schatten, Deko, Hintergrund, Filter):")
+        name = name.strip()
+        if not ok or not name:
+            return
+        existing = {n for n, _s, b in self.styles.list() if not b}
+        if name in existing and QMessageBox.question(
+                self, "Stilvorlage speichern", f"Die Vorlage „{name}“ gibt es schon. Überschreiben?"
+        ) != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            self.styles.save(name, self.project.style)
+        except (OSError, ValueError) as e:
+            QMessageBox.warning(self, "Stilvorlage speichern", str(e))
+            return
+        self._fill_styles(select=name)
+        self.statusBar().showMessage(f"Stilvorlage „{name}“ gespeichert.", 6000)
+
+    def delete_style_template(self) -> None:
+        name = self.style_combo.currentData()
+        if not name:
+            return
+        if QMessageBox.question(self, "Stilvorlage löschen", f"Die Vorlage „{name}“ löschen?") \
+                != QMessageBox.StandardButton.Yes:
+            return
+        self.styles.delete(name)
+        self._fill_styles()
+
+    # ================================================================ colours from the photos
+    def color_suggestions(self) -> dict[str, list[str]]:
+        """Colour proposals from the photos of the collage (or the pool) and the season."""
+        prj = self.project
+        paths = [c.path for c in prj.cells] or list(prj.photos)
+        arrays = []
+        for p in paths[:40]:
+            img = self.proxies.get(p)
+            if img is None:
+                self.proxies.request(p)
+                continue
+            small = img.scaled(64, 64, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.FastTransformation)
+            arrays.append((qimage_to_array(small) * 255).astype("uint8"))
+        out = suggestions(dominant_colors(arrays))
+        if self.calendar is not None:
+            out["season"] = list(SEASON[self.calendar.current])
+        return out
+
+    def apply_colors(self, kind: str, colors: list[str]) -> None:
+        """``kind``: background (one colour), gradient (two), frame (one)."""
+        style = self.project.style
+
+        def fn():
+            bg = style.background
+            if kind == "background":
+                bg.kind, bg.color = "color", colors[0]
+            elif kind == "gradient":
+                bg.kind, bg.color, bg.color2 = "gradient", colors[0], colors[1]
+            elif kind == "frame":
+                style.border_color = colors[0]
+                if style.border_mm <= 0:
+                    style.border_mm = 1.5
+
+        self.change({"background": "Hintergrundfarbe", "gradient": "Verlauf", "frame": "Rahmenfarbe"}[kind], fn,
+                    relayout=kind == "frame")
+        self._sync_controls()
+
+    def show_palette_menu(self) -> None:
+        sug = self.color_suggestions()
+        menu = QMenu(self)
+
+        def swatch(colors: list[str]) -> QIcon:
+            pix = QPixmap(40, 20)
+            pix.fill(QColor(colors[0]))
+            if len(colors) > 1:
+                p = QPainter(pix)
+                g = QLinearGradient(0, 0, 0, 20)
+                g.setColorAt(0, QColor(colors[0]))
+                g.setColorAt(1, QColor(colors[1]))
+                p.fillRect(pix.rect(), g)
+                p.end()
+            return QIcon(pix)
+
+        if not sug["background"]:
+            a = menu.addAction("Noch keine Fotos (oder Vorschauen laden noch)")
+            a.setEnabled(False)
+        else:
+            menu.addSection("Hintergrund passend zu den Fotos")
+            for c in sug["background"]:
+                menu.addAction(swatch([c]), c).triggered.connect(lambda _=False, c=c: self.apply_colors("background", [c]))
+            menu.addAction(swatch(sug["gradient"]), "Verlauf in der Akzentfarbe").triggered.connect(
+                lambda: self.apply_colors("gradient", sug["gradient"]))
+            menu.addSection("Rahmenfarbe")
+            for c in sug["frame"]:
+                menu.addAction(swatch([c]), c).triggered.connect(lambda _=False, c=c: self.apply_colors("frame", [c]))
+        if "season" in sug:
+            light, mid, accent = sug["season"]
+            menu.addSection(f"Jahreszeit ({PAGE_NAMES[self.calendar.current]})")
+            menu.addAction(swatch([light]), "Hintergrund hell").triggered.connect(
+                lambda: self.apply_colors("background", [light]))
+            menu.addAction(swatch([light, mid]), "Verlauf").triggered.connect(
+                lambda: self.apply_colors("gradient", [light, mid]))
+            menu.addAction(swatch([accent]), "Rahmen in der Monatsfarbe").triggered.connect(
+                lambda: self.apply_colors("frame", [accent]))
+        menu.exec(self.palette_btn.mapToGlobal(self.palette_btn.rect().bottomLeft()))
 
     def _bg_from_selected(self) -> None:
         idx = self.canvas.selected
@@ -1410,6 +1594,7 @@ class MainWindow(QMainWindow):
         a_front = menu.addAction("Ganz nach vorne")
         a_back = menu.addAction("Ganz nach hinten")
         a_reset = menu.addAction("Ausschnitt zurücksetzen")
+        a_adjust = menu.addAction("Foto korrigieren …")
         a_focus = menu.addAction("Als Hauptbild markieren (an/aus)")
         a_blur = menu.addAction("Als Unschärfe-Hintergrund verwenden")
         a_caption = menu.addAction("Beschriftung …") if self.project.frame == "polaroid" else None
@@ -1434,6 +1619,8 @@ class MainWindow(QMainWindow):
         chosen = menu.exec(pos)
         if chosen in replace_actions:
             self.replace_cell(index, replace_actions[chosen])
+        elif chosen == a_adjust:
+            self.adjust_photo(index)
         elif chosen == a_front:
             self.restack(index, True)
         elif chosen == a_back:
@@ -1452,6 +1639,41 @@ class MainWindow(QMainWindow):
             self.toggle_lock(index)
         elif chosen == a_remove:
             self.remove_selected_cell()
+
+    def _on_adjust(self, adj: Adjust) -> None:
+        """Panel "Bildkorrektur": repeated moves of the same slider become one undo step."""
+        cur = self.project.style.adjust
+        names = ["brightness", "contrast", "saturation", "warmth", "amount"]
+        diff = [n for n in names if getattr(adj, n) != getattr(cur, n)]
+        same_rest = all(getattr(adj, n) == getattr(cur, n) for n in ("auto", "filter"))
+        merge = MERGE_ADJUST + names.index(diff[0]) if len(diff) == 1 and same_rest else -1
+        self._style_change("Bildkorrektur", "adjust", adj, merge)
+
+    def adjust_photo(self, index: int) -> None:
+        """Corrections and filter for one photo (in addition to the ones for all photos)."""
+        prj = self.project
+        if not 0 <= index < len(prj.cells):
+            return
+        path = prj.cells[index].path
+        own = prj.adjusts.get(path, Adjust())
+        dlg = PhotoAdjustDialog(self.proxies.get(path), path.name, own, prj.style.adjust, self)
+        if not dlg.exec():
+            return
+        new = dlg.own()
+        if new == own:
+            return
+
+        def fn():
+            if new.neutral:
+                prj.adjusts.pop(path, None)
+            else:
+                prj.adjusts[path] = new
+
+        self.change("Foto korrigieren", fn)
+
+    def adjust_selected(self) -> None:
+        if 0 <= self.canvas.selected < len(self.project.cells):
+            self.adjust_photo(self.canvas.selected)
 
     def proof_dialog(self) -> None:
         """Test print: a region around the selected photo at 100 % on A4 (PDF)."""
@@ -2264,6 +2486,7 @@ class MainWindow(QMainWindow):
         self.radius.setValue(prj.style.radius_mm)
         self.shadow.setChecked(prj.style.shadow)
         self.deco_combo.setCurrentIndex(max(0, self.deco_combo.findData(prj.style.deco)))
+        self.adjust_panel.set_adjust(prj.style.adjust)
         self.smart_crop.setChecked(prj.style.smart_crop)
         self.shape_text.setText(prj.shape_spec.text)
         self.angle_spin.setValue(int(prj.max_angle))

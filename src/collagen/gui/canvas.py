@@ -42,6 +42,7 @@ from ..core.render import (
 )
 from ..core.deco import DECO_PAD_MM, Pin, Tape, deco_for, tape_polygon
 from ..core.shapes import rings_in_box
+from .adjusted import adjusted
 from .proxies import build_proxy, pil_to_qimage
 
 if TYPE_CHECKING:
@@ -341,7 +342,7 @@ class CellItem(QGraphicsItem):
         painter.save()
         painter.setClipPath(clip, Qt.ClipOperation.IntersectClip)
         info = self.info
-        img = self.view.proxies.get(self.cell.path) if info else None
+        img = adjusted(self.view.proxies.get(self.cell.path), prj.adjust_for(self.cell.path)) if info else None
         if info is not None and img is not None and inner.width() > 0 and inner.height() > 0:
             x0, y0, x1, y1 = crop_box(info.width, info.height, inner.width() / inner.height(), self.crop())
             k = img.width() / info.width

@@ -877,3 +877,109 @@ def test_restack_cells():
     prj.cells = [ProjectCell(Rect(i, 0, 10, 10), Path(f"/{i}.jpg"), 0.0) for i in range(3)]
     assert prj.restack(0, True) == 2 and [c.path.name for c in prj.cells] == ["1.jpg", "2.jpg", "0.jpg"]
     assert prj.restack(2, False) == 0 and prj.cells[0].path.name == "0.jpg"
+
+
+# ---------------------------------------------------------------- corrections, style templates, palette
+def test_adjust_filters_and_combine():
+    import numpy as np
+
+    from collagen.core.adjust import FILTERS, Adjust, apply_adjust
+
+    rng = np.random.default_rng(1)
+    arr = (rng.random((60, 80, 3)) * 200 + 20).astype(np.uint8)
+    arr[..., 0] = np.clip(arr[..., 0].astype(int) + 40, 0, 255)  # reddish cast
+    img = Image.fromarray(arr, "RGB")
+    assert apply_adjust(img, Adjust()) is img and apply_adjust(img, None) is img
+    a = lambda im: np.asarray(im, dtype=float)  # noqa: E731
+    assert a(apply_adjust(img, Adjust(brightness=50))).mean() > a(img).mean() + 5
+    assert a(apply_adjust(img, Adjust(brightness=-50))).mean() < a(img).mean() - 5
+    assert a(apply_adjust(img, Adjust(contrast=60))).std() > a(img).std()
+    bw = a(apply_adjust(img, Adjust(filter="bw")))
+    assert np.abs(bw[..., 0] - bw[..., 2]).max() < 1.01
+    sat0 = a(apply_adjust(img, Adjust(saturation=-100)))
+    assert np.abs(sat0[..., 0] - sat0[..., 1]).max() < 1.01
+    warm = a(apply_adjust(img, Adjust(warmth=80)))
+    assert warm[..., 0].mean() > a(img)[..., 0].mean() and warm[..., 2].mean() < a(img)[..., 2].mean()
+    auto = a(apply_adjust(img, Adjust(auto=True)))
+    assert abs(auto[..., 0].mean() - auto[..., 2].mean()) < abs(a(img)[..., 0].mean() - a(img)[..., 2].mean())
+    half = a(apply_adjust(img, Adjust(filter="sepia", amount=50)))
+    full = a(apply_adjust(img, Adjust(filter="sepia")))
+    assert np.abs(half - a(img)).mean() < np.abs(full - a(img)).mean()
+    for name in FILTERS:
+        assert apply_adjust(img, Adjust(filter=name)).size == img.size
+    # style-wide plus per photo
+    base = Adjust(brightness=20, filter="vintage")
+    assert base.combine(None) is base and Adjust().combine(Adjust(contrast=5)) == Adjust(contrast=5)
+    c = base.combine(Adjust(brightness=90, warmth=10))
+    assert c.brightness == 100 and c.warmth == 10 and c.filter == "vintage"
+    assert base.combine(Adjust(filter="bw")).filter == "bw"
+    assert Adjust.from_dict(c.to_dict()) == c and Adjust.from_dict({"filter": "gibtsnicht"}).filter == "none"
+    assert "Vintage" in base.describe() and Adjust().describe() == "keine"
+
+
+def test_adjust_in_export_and_project_roundtrip(photo_dir, tmp_path):
+    import numpy as np
+
+    from collagen.core.adjust import Adjust
+    from collagen.core.project import Project, read_infos
+    from collagen.core.render import Style, render
+
+    files = scan_folder(photo_dir)[:2]
+    infos, _ = read_infos(files)
+    prj = Project(profile=Profile("t", 100, 60, 100))
+    prj.add_photos(files, infos)
+    prj.relayout(infos)
+    prj.style.adjust = Adjust(filter="bw")
+    prj.adjusts[files[0]] = Adjust(filter="sepia")
+    lay, photos, crops = prj.render_inputs(infos)
+    adj = {photos[c.photo].path: c.adjust for c in lay.cells}
+    assert adj[files[0]].filter == "sepia" and adj[files[1]].filter == "bw"
+    img = np.asarray(render(prj.profile, lay, photos, crops, prj.style, scale=0.5), dtype=int)
+    cell = next(c for c in lay.cells if photos[c.photo].path == files[1])
+    k = 0.5 * 100 / 25.4
+    x, y = int((cell.rect.x + cell.rect.w / 2) * k), int((cell.rect.y + cell.rect.h / 2) * k)
+    r, g, b = img[y, x]
+    assert abs(r - g) <= 2 and abs(g - b) <= 2  # black and white
+    back = Project.from_dict(prj.to_dict(tmp_path), base=tmp_path)
+    assert back.style.adjust == Adjust(filter="bw") and back.adjusts == {files[0]: Adjust(filter="sepia")}
+    assert Style.from_dict({"gap_mm": 2.0, "unbekannt": 1}).gap_mm == 2.0  # unknown keys of newer files
+
+
+def test_style_templates(tmp_path):
+    from collagen.core.render import Background, Style
+    from collagen.core.styles import StyleStore, apply_template, builtin_styles
+
+    store = StyleStore(tmp_path / "stile")
+    names = [n for n, _s, _b in store.list()]
+    assert names[: len(builtin_styles())] == [n for n, _s in builtin_styles()] and "Vintage-Album" in names
+    mine = Style(gap_mm=7.0, deco="pin", background=Background("gradient", "#112233", "#445566", 45.0, blur_photo=3))
+    store.save("Mein Stil", mine)
+    got = store.get("Mein Stil")
+    assert got.gap_mm == 7.0 and got.deco == "pin" and got.background.color2 == "#445566"
+    assert got.background.blur_photo == 0
+    assert ("Mein Stil", got, False) in store.list()
+    with pytest.raises(ValueError):
+        store.save("Klassisch weiß", mine)
+    applied = apply_template(Style(smart_crop=False), store.get("Vintage-Album"))
+    assert applied.adjust.filter == "vintage" and applied.smart_crop is False
+    assert applied.background is not store.get("Vintage-Album").background
+    assert store.delete("Mein Stil") and store.get("Mein Stil") is None
+
+
+def test_palette_from_photos():
+    import numpy as np
+
+    from collagen.core.palette import SEASON, accent_color, dominant_colors, mix, suggestions
+
+    blue = np.zeros((40, 40, 3), np.uint8)
+    blue[:] = (30, 90, 200)
+    grey = np.full((40, 40, 3), 128, np.uint8)
+    cols = dominant_colors([blue, grey, grey], k=3)
+    assert len(cols) <= 3 and abs(sum(c[1] for c in cols) - 1) < 1e-6
+    acc = accent_color(cols)
+    assert acc is not None and int(acc[5:7], 16) > 150  # the blue
+    sug = suggestions(cols)
+    assert len(sug["background"]) >= 2 and len(sug["gradient"]) == 2 and sug["frame"][0] == "#ffffff"
+    assert all(len(c) == 7 and c.startswith("#") for c in sug["background"] + sug["frame"])
+    assert mix("#000000", "#ffffff", 0.5) == "#808080" and len(SEASON) == 13
+    assert suggestions([]) == {"background": [], "frame": [], "gradient": []}

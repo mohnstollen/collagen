@@ -146,6 +146,30 @@ frei – eine Hintergrundfarbe unter Gestaltung lässt die Form gut hervortreten
 Unter *Gestaltung → Deko* gibt es **Klebeband**, **Pinnnadeln** oder beides gemischt. Position,
 Winkel und Farbe variieren pro Foto, bleiben aber beim erneuten Öffnen gleich (nicht bei Formen).
 
+### Filter und Bildkorrektur
+
+Unter **Bildkorrektur (alle Fotos)** rechts gibt es einen einheitlichen **Filter** (Schwarz-Weiß,
+Sepia, Vintage, Sommer/warm, Winter/kühl, Matt) mit einstellbarer Stärke, eine
+**Auto-Korrektur** (Tonwert und Weißabgleich) und Regler für **Helligkeit, Kontrast, Sättigung
+und Wärme**. Das gilt für alle Fotos der Collage – im Kalender für alle Seiten – und sorgt dafür,
+dass Fotos aus verschiedenen Kameras zusammenpassen.
+
+Einzelne Fotos: Rechtsklick → **Foto korrigieren …** (Taste `K`) mit Vorher/Nachher-Vorschau.
+Die Werte kommen zur gemeinsamen Korrektur hinzu; ein Filter dort ersetzt den gemeinsamen Filter
+für dieses Foto. Die Originaldateien bleiben unverändert.
+
+### Stilvorlagen und Farben
+
+**Gestaltung → Vorlage** wendet eine komplette Gestaltung auf einmal an (Abstände, Rahmen,
+Schatten, Deko, Hintergrund, Filter) – im Kalender auf alle Seiten. Mitgeliefert sind *Klassisch
+weiß*, *Galerie mit Rahmen*, *Pinnwand*, *Vintage-Album*, *Schwarz-Weiß elegant*, *Sommer* und
+*Winter*. **Speichern …** legt die aktuelle Gestaltung als eigene Vorlage ab
+(`~/.config/collagen/stile/`).
+
+**Farben aus den Fotos …** schlägt Hintergrundfarben, einen Verlauf in der Akzentfarbe und
+Rahmenfarben vor, die aus den Fotos der Collage berechnet werden; im Kalender zusätzlich Farben
+der Jahreszeit für den gezeigten Monat.
+
 ### Smart Crop (Gesichter)
 
 Collagen erkennt Gesichter beim Analysieren der Fotos (lokal, ohne Internet) und
@@ -193,7 +217,8 @@ Datei passt, und vermerkt das im Exportbericht.
 ```
 
 `--help` zeigt alle Optionen (Layout, Variante, Form, Text, Drehung, Schatten, Deko, Abstand, Rand, Rahmen, Hintergrund, Profil).
-`--shape` nimmt auch eine SVG- oder PNG-Datei als eigene Form, `--deko tape|pin|mixed` klebt die Fotos auf.
+`--shape` nimmt auch eine SVG- oder PNG-Datei als eigene Form, `--deko tape|pin|mixed` klebt die Fotos auf,
+`--filter bw|sepia|vintage|warm|cool|fade` und `--auto-korrektur` gelten für alle Fotos.
 
 Ganzer Kalender ohne Oberfläche (aus Unterordnern, nach Datum oder aus einem gespeicherten Kalenderprojekt):
 

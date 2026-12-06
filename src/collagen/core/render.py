@@ -10,6 +10,7 @@ from typing import Callable
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 
+from .adjust import Adjust, apply_adjust
 from .deco import DECO_PAD_MM, Pin, Tape, deco_for, tape_polygon
 from .layout import CAPTION_EM, CAPTION_INK, Layout, Rect, Thresholds, caption_area, cell_dpi, photo_area, visible_pixels
 from .shapes import rasterize, rings_in_box
@@ -52,6 +53,7 @@ class Style:
     shadow: bool = False
     smart_crop: bool = True  # keep detected faces in the picture
     deco: str = "none"  # none | tape | pin | mixed (not in shape collages)
+    adjust: Adjust = field(default_factory=Adjust)  # uniform filter/correction for all photos
     background: Background = field(default_factory=Background)
 
     def to_dict(self) -> dict:
@@ -60,8 +62,10 @@ class Style:
     @classmethod
     def from_dict(cls, d: dict) -> "Style":
         bg = Background(**d.get("background", {}))
-        fields = {k: v for k, v in d.items() if k != "background"}
-        return cls(background=bg, **fields)
+        adj = Adjust.from_dict(d.get("adjust"))
+        known = set(cls.__dataclass_fields__)
+        fields = {k: v for k, v in d.items() if k not in ("background", "adjust") and k in known}
+        return cls(background=bg, adjust=adj, **fields)
 
 
 def content_area(profile: Profile, style: Style) -> Rect:
@@ -262,6 +266,7 @@ def render(
         box = (bx0 * k, by0 * k, bx1 * k, by1 * k)
         photo = img.convert("RGB").resize((iw, ih), Image.Resampling.LANCZOS, box=box, reducing_gap=3.0)
         del img
+        photo = apply_adjust(photo, cell.adjust if cell.adjust is not None else style.adjust)
 
         radius = 0.0 if polaroid else pm.length(style.radius_mm)
         if polaroid:

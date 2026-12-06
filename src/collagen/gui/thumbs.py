@@ -11,6 +11,7 @@ from ..core.layout import POLAROID_SIDE, POLAROID_TOP, Layout
 from ..core.project import Project
 from ..core.render import Crop, crop_box
 from ..core.shapes import rings_in_box
+from .adjusted import adjusted
 
 
 def background_color(prj: Project) -> QColor:
@@ -57,7 +58,7 @@ def layout_pixmap(prj: Project, lay: Layout, paths: list[Path], proxies, size: i
             side, top = r.w * POLAROID_SIDE, r.w * POLAROID_TOP
             photo = QRectF(rect.x() + side, rect.y() + top, r.w - 2 * side, r.w - 2 * side)
         path = paths[cell.photo]
-        img = proxies.get(path)
+        img = adjusted(proxies.get(path), prj.adjust_for(path))
         if img is not None:
             crop = crop_for(path, photo.width() / photo.height()) if crop_for else Crop()
             z = max(1.0, crop.zoom)

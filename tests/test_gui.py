@@ -769,3 +769,77 @@ def test_calendar_page_add_folder_and_second_shared_folder(app, win, calendar_di
     assert cal.shared_folders == [calendar_dir / "Februar", calendar_dir / "03 März"]
     assert len(cal.shared) == 4 + 3 and set(cal.shared) <= set(cal.pages[7].photos)
     assert [c.path for c in w.project.cells] == cells
+
+
+def test_corrections_templates_and_colors(app, win, photo_dir, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QInputDialog, QMessageBox
+
+    from collagen.core.adjust import Adjust
+
+    w = win
+    open_and_fill(app, w, photo_dir)
+    wait(app, lambda: w.proxies.pending() == 0)
+    # uniform filter for all photos
+    p = w.adjust_panel
+    p.filter.setCurrentIndex(p.filter.findData("sepia"))
+    p.filter.activated.emit(p.filter.currentIndex())
+    assert w.project.style.adjust.filter == "sepia"
+    p.sliders["warmth"].setValue(30)
+    assert w.project.style.adjust == Adjust(warmth=30, filter="sepia")
+    w.canvas.viewport().repaint()  # adjusted proxies
+    w._refresh_suggestion_thumbs()
+    w.undo.undo()
+    assert w.project.style.adjust == Adjust(filter="sepia") and p.sliders["warmth"].value() == 0
+    p.reset.click()
+    assert w.project.style.adjust.neutral
+    # one photo
+    from collagen.gui import adjustui
+
+    path = w.project.cells[0].path
+    monkeypatch.setattr(adjustui.PhotoAdjustDialog, "exec",
+                        lambda self: (self.panel.sliders["brightness"].setValue(40), self._preview(), 1)[-1])
+    w.adjust_photo(0)
+    assert w.project.adjusts[path] == Adjust(brightness=40)
+    assert w.project.adjust_for(path) == Adjust(brightness=40)
+    w.undo.undo()
+    assert path not in w.project.adjusts
+
+    # style templates
+    n = w.style_combo.count()
+    w.style_combo.setCurrentIndex(w.style_combo.findData("Vintage-Album"))
+    w.apply_style_template("Vintage-Album")
+    wait(app, layout_ready(w))
+    assert w.project.style.deco == "tape" and w.project.style.adjust.filter == "vintage"
+    assert w.adjust_panel.filter.currentData() == "vintage" and w.deco_combo.currentData() == "tape"
+    monkeypatch.setattr(QInputDialog, "getText", lambda *a, **k: ("Mein Urlaub", True))
+    w.save_style_template()
+    assert w.style_combo.count() == n + 2 and w.style_combo.currentData() == "Mein Urlaub"  # separator + entry
+    assert w.style_del_btn.isEnabled()
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+    w.delete_style_template()
+    assert w.style_combo.count() == n
+    w.undo.undo()
+    wait(app, layout_ready(w))
+    assert w.project.style.deco == "none"
+
+    # colours from the photos
+    sug = w.color_suggestions()
+    assert sug["background"] and len(sug["gradient"]) == 2
+    w.apply_colors("background", [sug["background"][0]])
+    assert w.project.style.background.kind == "color" and w.project.style.background.color == sug["background"][0]
+    w.apply_colors("gradient", sug["gradient"])
+    assert w.project.style.background.kind == "gradient"
+    w.apply_colors("frame", ["#123456"])
+    wait(app, layout_ready(w))
+    assert w.project.style.border_color == "#123456" and w.project.style.border_mm > 0
+
+
+def test_calendar_template_and_season_colors(app, win, calendar_dir):
+    w = win
+    cal = open_calendar(app, w, calendar_dir)
+    w.show_page(3)
+    w.apply_style_template("Winter")
+    wait(app, lambda: not w._layout_running and w.layout_busy.text() == "" and w._pending_cmd is None)
+    assert all(p.style.adjust.filter == "cool" for p in cal.pages)  # the whole calendar
+    sug = w.color_suggestions()
+    assert sug["season"][0].startswith("#")

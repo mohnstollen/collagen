@@ -335,6 +335,8 @@ Entscheidung: vorerst unwichtig, da der Kalender-Editor des Anbieters selbst Tex
 | Formen | Herz, Kreis, Stern, Text/Zahl und eigene Formen aus SVG (über Qt) oder PNG/JPG (Alpha-Kanal oder dunkle Form auf hellem Grund, Löcher werden erkannt); auch per CLI `--shape datei.svg` |
 | Druckprobe | PDF auf A4 mit einem Ausschnitt in Originalgröße (300 dpi) um das gewählte Foto, Messbalken 50 mm und Druckhinweis |
 | Design | Ansicht → Design: System, Hell, Dunkel (Fusion-Palette, wird gespeichert) |
+| Bildkorrektur | nicht-destruktiv: einheitlicher Filter (Schwarz-Weiß, Sepia, Vintage, Sommer, Winter, Matt) mit Stärke, Auto-Korrektur (Tonwert, Weißabgleich), Helligkeit, Kontrast, Sättigung, Wärme für alle Fotos (im Kalender alle Seiten); pro Foto zusätzlich mit Vorher/Nachher-Dialog; in Vorschau, Seitenleiste und Export gleich; CLI `--filter`, `--auto-korrektur` |
+| Stilvorlagen und Farben | 7 mitgelieferte und eigene Stilvorlagen (Abstände, Rahmen, Schatten, Deko, Hintergrund, Filter), im Kalender für alle Seiten; Farbvorschläge aus den Fotos (k-means, Akzentfarbe) für Hintergrund, Verlauf und Rahmen; Farben der Jahreszeit pro Monat |
 | Prüfung | Ampel pro Foto und gesamt, Schwellen einstellbar, Hilfslinien für Beschnitt/Sicherheitsabstand/Sperrzonen |
 | Export | JPEG (Qualität, 4:4:4) und PNG in exakter Pixelgröße, sRGB-ICC eingebettet, dpi-Metadaten, Exportbericht |
 | Projekt | `*.collagen` (JSON, relative Pfade), fehlende Dateien neu verknüpfen |

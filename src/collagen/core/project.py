@@ -7,6 +7,7 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .adjust import Adjust
 from .layout import Cell, Layout, LayoutRequest, Rect, Thresholds
 from .photos import PhotoInfo, read_info, scan_folder, sort_photos
 from .profiles import Profile, lidl_a3_portrait
@@ -34,6 +35,7 @@ class Project:
     cells: list[ProjectCell] = field(default_factory=list)
     crops: dict[Path, Crop] = field(default_factory=dict)
     captions: dict[Path, str] = field(default_factory=dict)  # polaroid captions
+    adjusts: dict[Path, Adjust] = field(default_factory=dict)  # corrections per photo
     locked: set[Path] = field(default_factory=set)  # photos whose cell keeps its place
     layout_kind: str = "auto"
     layout_label: str = ""
@@ -95,6 +97,7 @@ class Project:
         for p in gone:
             self.crops.pop(p, None)
             self.captions.pop(p, None)
+            self.adjusts.pop(p, None)
         self.cells = [c for c in self.cells if c.path not in gone]
 
     def resort(self, infos: dict[Path, PhotoInfo], scores: dict[Path, float] | None = None) -> None:
@@ -143,6 +146,11 @@ class Project:
             if c.path in self.locked and c.path in index and inside:
                 out.append((index[c.path], r, c.angle))
         return out
+
+    def adjust_for(self, path: Path) -> Adjust | None:
+        """Effective correction of a photo: the collage-wide one plus its own."""
+        a = self.style.adjust.combine(self.adjusts.get(path))
+        return None if a.neutral else a
 
     def crop_for(self, path: Path, cell_aspect: float, info: PhotoInfo | None, faces: list | None = None) -> Crop:
         """The crop actually shown: the one set by hand, else the smart crop around
@@ -214,7 +222,8 @@ class Project:
         photos = [infos[c.path] for c in cells]
         layout = Layout(
             "custom",
-            [Cell(c.rect, i, c.angle, self.captions.get(c.path, "")) for i, c in enumerate(cells)],
+            [Cell(c.rect, i, c.angle, self.captions.get(c.path, ""), self.adjust_for(c.path) or Adjust())
+             for i, c in enumerate(cells)],
             label=self.layout_label,
             frame=self.frame,
             shape=self.shape,
@@ -295,6 +304,7 @@ class Project:
         self.locked = {m(p) for p in self.locked}
         self.crops = {m(p): c for p, c in self.crops.items()}
         self.captions = {m(p): t for p, t in self.captions.items()}
+        self.adjusts = {m(p): a for p, a in self.adjusts.items()}
         for c in self.cells:
             c.path = m(c.path)
 
@@ -319,6 +329,7 @@ class Project:
             "cells": [{"rect": c.rect.to_list(), "photo": rel(c.path), "angle": round(c.angle, 3)} for c in self.cells],
             "crops": {rel(p): [c.zoom, c.cx, c.cy] for p, c in self.crops.items()},
             "captions": {rel(p): t for p, t in self.captions.items() if t},
+            "adjusts": {rel(p): a.to_dict() for p, a in self.adjusts.items() if not a.neutral},
             "layout": {
                 "kind": self.layout_kind,
                 "label": self.layout_label,
@@ -363,6 +374,7 @@ class Project:
             ],
             crops={ab(k): Crop(*v) for k, v in d.get("crops", {}).items()},
             captions={ab(k): str(v) for k, v in d.get("captions", {}).items()},
+            adjusts={ab(k): Adjust.from_dict(v) for k, v in d.get("adjusts", {}).items()},
             layout_kind=lay.get("kind", "auto"),
             layout_label=lay.get("label", ""),
             seed=int(lay.get("seed", 0)),

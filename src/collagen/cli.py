@@ -10,6 +10,7 @@ import argparse
 import sys
 from pathlib import Path
 
+from .core.adjust import Adjust
 from .core.layout import KINDS, LayoutRequest, Thresholds, suggest
 from .core.photos import expand_paths, read_info, sort_photos
 from .core.profiles import ProfileStore
@@ -51,6 +52,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--shadow", action="store_true", help="Schatten (Standard bei scatter/polaroid)")
     p.add_argument("--deko", "--deco", dest="deco", choices=("none", "tape", "pin", "mixed"), default="none",
                    help="Klebeband (tape), Pinnnadeln (pin) oder beides (mixed) auf den Fotos")
+    p.add_argument("--filter", choices=("none", "bw", "sepia", "vintage", "warm", "cool", "fade"), default="none",
+                   help="einheitlicher Filter für alle Fotos")
+    p.add_argument("--auto-korrektur", dest="auto_fix", action="store_true",
+                   help="Tonwert und Weißabgleich automatisch korrigieren")
     p.add_argument("--quality", type=int, default=95)
     p.add_argument("--no-smart-crop", action="store_true", help="Gesichter beim Zuschnitt nicht berücksichtigen")
     return p
@@ -99,6 +104,7 @@ def main(argv: list[str]) -> int:
         background=Background(color=args.background),
         shadow=args.shadow or args.layout in ("scatter", "polaroid"),
         deco=args.deco,
+        adjust=Adjust(auto=args.auto_fix, filter=args.filter),
     )
     th = Thresholds()
     req = LayoutRequest(

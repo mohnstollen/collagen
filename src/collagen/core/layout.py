@@ -78,6 +78,7 @@ class Cell:
     photo: int  # index into the photo list of the request
     angle: float = 0.0  # degrees, clockwise on screen
     caption: str = ""  # handwritten text on a polaroid card
+    adjust: object = None  # adjust.Adjust for the export, None = the style's
 
 
 @dataclass
