@@ -321,7 +321,7 @@ Entscheidung: vorerst unwichtig, da der Kalender-Editor des Anbieters selbst Tex
 
 ---
 
-## 16. Umsetzungsstand (05.12.2026)
+## 16. Umsetzungsstand (06.12.2026)
 
 | Bereich | Stand |
 |---|---|
@@ -329,15 +329,20 @@ Entscheidung: vorerst unwichtig, da der Kalender-Editor des Anbieters selbst Tex
 | Import | Ordner (Weg A) füllt den Fotopool; Fotos per Drag & Drop in die Collage (Strg: ersetzen), ×-Knopf zum Entfernen; Ordner per Drag & Drop, Dialog, Kommandozeile, „Öffnen mit“ (`install-desktop.sh`); JPEG, PNG, WebP, TIFF, HEIC; EXIF-Drehung und -Datum; ICC-Profile und Display P3 → sRGB |
 | Ordner beobachten | neue Fotos erscheinen automatisch im Fotopool, gelöschte verschwinden; Ausschnitte bleiben erhalten |
 | Layouts | Raster (auch feste Spaltenzahl), Mosaik, Hauptbild, Nebeneinander, Kreuz und quer (Drehwinkel einstellbar), Polaroid (gestreut/geordnet), Formen (Herz, Kreis, Stern, Text/Zahl wie „2027“); Vorschläge mit Vorschau, „Neu würfeln“ per Seed, Reihenfolge optional beibehalten; Sperrzonen, Auflösung und Hauptbild fließen in die Bewertung ein |
-| Bearbeitung | Zoomen/Verschieben im Feld, Tauschen (Strg+Ziehen), Ersetzen aus dem Pool oder Dateimanager, Hauptbild, Rückgängig/Wiederholen |
-| Gestaltung | Abstand, Außenrand, Rahmen (Breite, Farbe), Eckenradius, Schatten, Hintergrund (Farbe, Verlauf, Bild, Unschärfe aus Foto) |
+| Bearbeitung | Zoomen/Verschieben im Feld, Tauschen bei gleichem Layout (⇄-Griff, Strg+Ziehen, Kontextmenü „Mit anderem Feld tauschen“ + Zielklick), Ersetzen aus dem Pool oder Dateimanager, „Ersetzen durch ähnliches Foto“, Hauptbild, nach vorne/hinten, Rückgängig/Wiederholen |
+| Freiform | Fotos frei verschieben, skalieren (Seitenverhältnis fest, mit Umschalt frei) und drehen (Einrasten bei 0°/15°); bleibt im Satzbereich; bearbeitete Fotos werden gesperrt und behalten ihren Platz, die übrigen werden im freien Raum angeordnet |
+| Gestaltung | Abstand, Außenrand, Rahmen (Breite, Farbe), Eckenradius, Schatten, Hintergrund (Farbe, Verlauf, Bild, Unschärfe aus Foto), Deko (Klebeband, Pinnnadeln, gemischt; deterministisch pro Foto, in Vorschau und Export gleich) |
+| Formen | Herz, Kreis, Stern, Text/Zahl und eigene Formen aus SVG (über Qt) oder PNG/JPG (Alpha-Kanal oder dunkle Form auf hellem Grund, Löcher werden erkannt); auch per CLI `--shape datei.svg` |
+| Druckprobe | PDF auf A4 mit einem Ausschnitt in Originalgröße (300 dpi) um das gewählte Foto, Messbalken 50 mm und Druckhinweis |
+| Design | Ansicht → Design: System, Hell, Dunkel (Fusion-Palette, wird gespeichert) |
 | Prüfung | Ampel pro Foto und gesamt, Schwellen einstellbar, Hilfslinien für Beschnitt/Sicherheitsabstand/Sperrzonen |
 | Export | JPEG (Qualität, 4:4:4) und PNG in exakter Pixelgröße, sRGB-ICC eingebettet, dpi-Metadaten, Exportbericht |
 | Projekt | `*.collagen` (JSON, relative Pfade), fehlende Dateien neu verknüpfen |
+| Vorauswahl Stufe 2 | „Auswählen …“: N Fotos automatisch (Vorschlag ≈ 8,5 × 8,5 cm pro Foto), je Serie das beste, ohne unscharfe/fehlbelichtete, über die Aufnahmezeit verteilt (gleich große Zeitabschnitte), Hauptbilder immer dabei; Warnung ab 25 Fotos bei „Alle in die Collage“ mit Größenangabe; Ersatzkandidaten aus Serie, Bildähnlichkeit und Aufnahmezeit |
 | Vorauswahl Stufe 1 | Schärfe, Belichtung, Serien/Dubletten (pHash + Aufnahmezeit), Qualitätswert, Sortierung, „Serien zusammenfassen“, Sammelaktionen; Analyse im Hintergrund mit Cache |
 | Smart Crop | Gesichtserkennung (YuNet, OpenCV, lokal) in der Hintergrundanalyse mit Cache; automatischer Ausschnitt hält Gesichter samt Haaren und Kinn im Feld; Layout-Bewertung und Zuordnung vermeiden Felder, die Gesichter abschneiden; Handausschnitt hat Vorrang, Zurücksetzen führt zum Smart Crop; abschaltbar; auch in Export, CLI und Vorschauen |
-| Kalender-Serienmodus | 13 Seiten (Deckblatt, Januar–Dezember) in einer Projektdatei; Zuordnung über Unterordner (`01_Januar`, `Januar`, `2027-03` …) oder Aufnahmedatum (optional Jahr); gemeinsames Format, Gestaltung, Ampel und Exportqualität, Layout pro Seite; Seitenleiste mit Vorschau, Ampel und Doppelt-Warnung; Gesamtvorschau; Fotos per Drag & Drop auf andere Seiten; Warnung bei doppelten Fotos (abschaltbar); Batch-Export `00_Deckblatt.jpg` … mit Bericht; Seiten werden nach Format-/Abstandsänderungen automatisch neu angeordnet; Rückgängig über Seiten hinweg |
+| Kalender-Serienmodus | 13 Seiten (Deckblatt, Januar–Dezember) in einer Projektdatei; Zuordnung über Unterordner (`01_Januar`, `Januar`, `2027-03` …) oder Aufnahmedatum (optional Jahr); gemeinsames Format, Gestaltung, Ampel und Exportqualität, Layout pro Seite; Seitenleiste mit Vorschau, Ampel und Doppelt-Warnung; Gesamtvorschau; Fotos per Drag & Drop auf andere Seiten; Warnung bei doppelten Fotos (abschaltbar); Batch-Export `00_Deckblatt.jpg` … mit Bericht; Seiten werden nach Format-/Abstandsänderungen automatisch neu angeordnet; Rückgängig über Seiten hinweg; gemeinsamer Fotopool (Ordner für alle Seiten, beobachtet), Markierung „auch: Jan, Mär“ für schon verwendete Fotos |
 | CLI | `collagen.sh render ORDNER -o datei.jpg`, `collagen.sh kalender HAUPTORDNER -o EXPORTORDNER` |
 | MVP-Reste (umgesetzt) | Felder sperren (Platz und Größe bleiben, übrige Fotos werden im freien Raum neu verteilt; auch bei Polaroid/Kreuz und quer), automatisches Speichern (Wiederherstellungsdatei, Angebot nach Absturz), Zoom „ganze Seite“/„100 % Druckgröße“ mit Strg+Mausrad und Verschieben, maximale Dateigröße beim Export (JPEG-Qualität wird gesenkt), Polaroid-Beschriftung in Handschrift (Caveat, OFL) |
 
-**Noch nicht umgesetzt:** Druckprobe (Ausschnitt in Originalgröße drucken), eigener Hell/Dunkel-Umschalter (die App folgt dem Desktop-Design), Klebeband-/Pin-Deko, eigene Formen (SVG/PNG), Fotos frei drehen und verschieben, Vorauswahl Stufe 2 und alles aus „Später“.
+**Noch nicht umgesetzt:** alles aus „Später“.

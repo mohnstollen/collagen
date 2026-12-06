@@ -22,6 +22,8 @@ from PySide6.QtGui import (
     QPainter,
     QPainterPath,
     QPen,
+    QPolygonF,
+    QRadialGradient,
     QTransform,
 )
 from PySide6.QtWidgets import QGraphicsItem, QGraphicsScene, QGraphicsView, QMenu
@@ -38,6 +40,7 @@ from ..core.render import (
     crop_box,
     render_background,
 )
+from ..core.deco import DECO_PAD_MM, Pin, Tape, deco_for, tape_polygon
 from ..core.shapes import rings_in_box
 from .proxies import build_proxy, pil_to_qimage
 
@@ -147,6 +150,9 @@ class BackgroundItem(QGraphicsItem):
         return self._cache_img
 
 
+MIN_FREE_MM = 12.0  # smallest photo in free mode
+
+
 class CellItem(QGraphicsItem):
     def __init__(self, view: "CanvasView", index: int):
         super().__init__()
@@ -156,8 +162,9 @@ class CellItem(QGraphicsItem):
         self._press_crop: Crop | None = None
         self._drag_mode = False
         self._hover = False
+        self._free: dict | None = None  # free arrangement drag in progress
         self.setAcceptHoverEvents(True)
-        self.setCursor(Qt.CursorShape.OpenHandCursor)
+        self.setCursor(Qt.CursorShape.SizeAllCursor if view.freeform else Qt.CursorShape.OpenHandCursor)
         self.sync_transform()
 
     def sync_transform(self) -> None:
@@ -191,11 +198,90 @@ class CellItem(QGraphicsItem):
         return prj.crop_for(self.cell.path, self.inner().aspect, self.info, self.view.faces.get(self.cell.path))
 
     def boundingRect(self) -> QRectF:
+        if self._deco_on() or self.view.freeform:
+            p = DECO_PAD_MM
+            return self.rect().adjusted(-p, -p, p, p)
         return self.rect().adjusted(-1, -1, 4, 4)  # room for the shadow
+
+    # free arrangement ------------------------------------------------
+    def _free_active(self) -> bool:
+        return self.view.freeform and self.view.selected == self.index
+
+    def free_handles(self) -> tuple[dict[str, QPointF], float]:
+        """Handles of the selected cell in free mode (item coordinates) and their radius."""
+        scale = self.view.transform().m11() or 1.0
+        r = min(6.0 / scale, 4.0)
+        rect = self.rect()
+        up = min(26.0 / scale, DECO_PAD_MM - r)
+        return {
+            "tl": rect.topLeft(), "tr": rect.topRight(), "bl": rect.bottomLeft(), "br": rect.bottomRight(),
+            "rot": QPointF(rect.center().x(), rect.top() - up),
+        }, r
+
+    def _free_hit(self, pos: QPointF) -> str | None:
+        if not self._free_active():
+            return None
+        handles, r = self.free_handles()
+        for name, c in handles.items():
+            if (pos - c).manhattanLength() <= r * 1.8:
+                return name
+        return None
+
+    def _paint_free_handles(self, painter: QPainter) -> None:
+        handles, r = self.free_handles()
+        top = QPointF(self.rect().center().x(), self.rect().top())
+        pen = QPen(QColor("#1f6feb"), 1.5)
+        pen.setCosmetic(True)
+        painter.setPen(pen)
+        painter.drawLine(top, handles["rot"])
+        painter.setBrush(QColor("white"))
+        for name, c in handles.items():
+            if name == "rot":
+                painter.setBrush(QColor("#1f6feb"))
+                painter.drawEllipse(c, r, r)
+                painter.setBrush(QColor("white"))
+            else:
+                painter.drawRect(QRectF(c.x() - r * 0.8, c.y() - r * 0.8, r * 1.6, r * 1.6))
+
+    def _deco_on(self) -> bool:
+        prj = self.view.project
+        return prj is not None and prj.style.deco != "none" and prj.layout_kind != "shape"
+
+    def _paint_deco(self, painter: QPainter) -> None:
+        r = self.cell.rect
+        items = deco_for(r.w, r.h, self.view.project.style.deco, self.cell.path.name, self.index)
+        if not items:
+            return
+        painter.save()
+        painter.translate(r.x, r.y)
+        painter.setPen(Qt.PenStyle.NoPen)
+        for it in items:
+            if isinstance(it, Tape):
+                poly = QPolygonF([QPointF(x, y) for x, y in tape_polygon(it)])
+                painter.setBrush(QColor(0, 0, 0, 38))
+                painter.drawPolygon(poly.translated(0.25, 0.45))
+                painter.setBrush(QColor(*it.color))
+                painter.drawPolygon(poly)
+            elif isinstance(it, Pin):
+                c = QPointF(it.cx, it.cy)
+                painter.setBrush(QColor(0, 0, 0, 60))
+                painter.drawEllipse(c + QPointF(0.9, 1.4), it.r * 1.05, it.r * 1.05)
+                base = QColor(it.color)
+                g = QRadialGradient(c + QPointF(-it.r * 0.35, -it.r * 0.4), it.r * 1.3)
+                g.setColorAt(0, base.lighter(165))
+                g.setColorAt(0.45, base)
+                g.setColorAt(1, base.darker(170))
+                painter.setBrush(QBrush(g))
+                painter.drawEllipse(c, it.r, it.r)
+        painter.restore()
 
     def shape(self) -> QPainterPath:
         p = QPainterPath()
         p.addRect(self.rect())
+        if self._free_active():
+            handles, r = self.free_handles()
+            for c in handles.values():
+                p.addEllipse(c, r * 1.8, r * 1.8)
         return p
 
     def remove_button(self) -> tuple[QPointF, float]:
@@ -205,6 +291,15 @@ class CellItem(QGraphicsItem):
         inner = qrect(self.inner())
         r = min(r, inner.width() / 4, inner.height() / 4)
         return QPointF(inner.left() + r + 4.0 / scale, inner.top() + r + 4.0 / scale), r
+
+    def swap_button(self) -> tuple[QPointF, float]:
+        """Centre and radius of the "swap" handle, right of the remove button."""
+        c, r = self.remove_button()
+        return QPointF(c.x() + 2.5 * r, c.y()), r
+
+    def _on_swap_button(self, pos: QPointF) -> bool:
+        c, r = self.swap_button()
+        return (pos - c).manhattanLength() <= r * 1.3
 
     def dpi(self) -> float:
         info = self.info
@@ -260,6 +355,8 @@ class CellItem(QGraphicsItem):
             painter.drawText(inner, Qt.AlignmentFlag.AlignCenter, "fehlt" if info is None else "lädt …")
         painter.restore()
 
+        if self._deco_on():
+            self._paint_deco(painter)
         if self.view.show_ampel and info is not None:
             status = prj.thresholds.status(self.dpi())
             r = 2.6
@@ -278,7 +375,7 @@ class CellItem(QGraphicsItem):
             painter.drawText(star, Qt.AlignmentFlag.AlignCenter, "★")
         if self.cell.path in prj.locked:
             self._paint_lock(painter, inner)
-        if self._hover and self.view.drag_target < 0:
+        if self._hover and self.view.drag_target < 0 and not self.view.freeform:
             c, r = self.remove_button()
             painter.setPen(QPen(QColor("white"), r * 0.12))
             painter.setBrush(QColor(20, 20, 20, 190))
@@ -287,6 +384,25 @@ class CellItem(QGraphicsItem):
             painter.setPen(QPen(QColor("white"), r * 0.18, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
             painter.drawLine(c + QPointF(-d, -d), c + QPointF(d, d))
             painter.drawLine(c + QPointF(-d, d), c + QPointF(d, -d))
+            # swap handle: two opposite arrows
+            c, r = self.swap_button()
+            painter.setPen(QPen(QColor("white"), r * 0.12))
+            painter.setBrush(QColor(20, 20, 20, 190))
+            painter.drawEllipse(c, r, r)
+            pen = QPen(QColor("white"), r * 0.14, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+            painter.setPen(pen)
+            d, e, h = r * 0.5, r * 0.22, r * 0.2
+            for y, sgn in ((-h, 1), (h, -1)):
+                tip = c + QPointF(sgn * d, y)
+                painter.drawLine(c + QPointF(-sgn * d, y), tip)
+                painter.drawLine(tip, tip + QPointF(-sgn * e, -e))
+                painter.drawLine(tip, tip + QPointF(-sgn * e, e))
+        if self.view.swap_source == self.index:
+            pen = QPen(QColor("#e8590c"), 3, Qt.PenStyle.DashLine)
+            pen.setCosmetic(True)
+            painter.setPen(pen)
+            painter.setBrush(QColor(232, 89, 12, 40))
+            painter.drawRect(outer)
         if self.view.drag_target == self.index:
             pen = QPen(QColor("#2e9d4f"), 4)
             pen.setCosmetic(True)
@@ -328,7 +444,7 @@ class CellItem(QGraphicsItem):
                 f"{info.path.name}\n{info.width} × {info.height} px\n"
                 f"effektiv {dpi:.0f} dpi ({status})\n"
                 "Ziehen: Ausschnitt verschieben · Mausrad: zoomen\n"
-                "Strg+Ziehen: mit anderem Feld tauschen oder zurück in den Fotopool\n"
+                "⇄ ziehen (oder Strg+Ziehen): mit anderem Feld tauschen oder zurück in den Fotopool\n"
                 "Doppelklick: Ausschnitt zurücksetzen · ×: aus der Collage nehmen"
                 + ("\nDoppelklick auf den weißen Rand unten: beschriften" if self.view.project.frame == "polaroid" else "")
                 + ("\n🔒 gesperrt: bleibt beim Neu-Anordnen an seinem Platz (L)" if self.cell.path in self.view.project.locked
@@ -351,8 +467,28 @@ class CellItem(QGraphicsItem):
         if event.button() != Qt.MouseButton.LeftButton:
             event.ignore()
             return
+        if self.view.swap_source >= 0:  # "swap with …": this is the target
+            src = self.view.swap_source
+            self.view.set_swap_source(-1)
+            if src != self.index:
+                self.view.swapRequested.emit(src, self.index)
+            event.accept()
+            return
+        if self.view.freeform:  # handles and moving instead of crop and hover buttons
+            mode = self._free_hit(event.pos()) or "move"
+            self.view.select(self.index)
+            self._start_free(mode, event)
+            event.accept()
+            return
         if self._hover and self._on_remove_button(event.pos()):
             self.view.removeRequested.emit(self.index)
+            event.accept()
+            return
+        if self._hover and self._on_swap_button(event.pos()):
+            self.view.select(self.index)
+            self._press = event.pos()
+            self._press_crop = None
+            self._drag_mode = True  # dragging the handle swaps, like Strg+drag
             event.accept()
             return
         self.view.select(self.index)
@@ -363,7 +499,74 @@ class CellItem(QGraphicsItem):
             self.setCursor(Qt.CursorShape.ClosedHandCursor)
         event.accept()
 
+    def _start_free(self, mode: str, event) -> None:
+        self.start_free(mode, event.scenePos())
+
+    def start_free(self, mode: str, scene_pos: QPointF) -> None:
+        r = self.cell.rect
+        opposite = {"tl": "br", "tr": "bl", "bl": "tr", "br": "tl"}
+        handles, _ = self.free_handles()
+        anchor = self.mapToScene(handles[opposite[mode]]) if mode in opposite else None
+        self._free = {
+            "mode": mode, "press": scene_pos, "rect": Rect(r.x, r.y, r.w, r.h), "angle": self.cell.angle,
+            "anchor": anchor, "sx": 1 if mode in ("tr", "br") else -1, "sy": 1 if mode in ("bl", "br") else -1,
+        }
+        self.setCursor(Qt.CursorShape.ClosedHandCursor if mode == "move" else Qt.CursorShape.CrossCursor)
+
+    def _free_move(self, event) -> None:
+        self.free_move(event.scenePos(), bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier))
+
+    def free_move(self, m: QPointF, shift: bool) -> None:
+        st = self._free
+        r0: Rect = st["rect"]
+        area = self.view.content_rect()
+        rect, angle = r0, st["angle"]
+        if st["mode"] == "move":
+            d = m - st["press"]
+            x = min(max(r0.x + d.x(), area.x), area.x + area.w - r0.w)
+            y = min(max(r0.y + d.y(), area.y), area.y + area.h - r0.h)
+            rect = Rect(x, y, r0.w, r0.h)
+        elif st["mode"] == "rot":
+            c = QPointF(r0.x + r0.w / 2, r0.y + r0.h / 2)
+            a = math.degrees(math.atan2(m.y() - c.y(), m.x() - c.x())) + 90.0
+            a = (a + 180.0) % 360.0 - 180.0
+            if not shift:  # snap to straight and to 15° steps
+                near = round(a / 15.0) * 15.0
+                a = near if abs(a - near) < 2.5 else round(a)
+            angle = a
+        else:
+            th = math.radians(st["angle"])
+            ca, sa = math.cos(th), math.sin(th)
+            a = st["anchor"]
+            vx, vy = m.x() - a.x(), m.y() - a.y()
+            lx, ly = vx * ca + vy * sa, -vx * sa + vy * ca
+            w, h = max(MIN_FREE_MM, lx * st["sx"]), max(MIN_FREE_MM, ly * st["sy"])
+            if not shift:  # keep the proportions unless Shift is held
+                k = max(w / r0.w, h / r0.h)
+                w, h = r0.w * k, r0.h * k
+            w, h = min(w, area.w), min(h, area.h)
+            ox, oy = st["sx"] * w / 2, st["sy"] * h / 2
+            cx, cy = a.x() + ox * ca - oy * sa, a.y() + ox * sa + oy * ca
+            x = min(max(cx - w / 2, area.x), area.x + area.w - w)
+            y = min(max(cy - h / 2, area.y), area.y + area.h - h)
+            rect = Rect(x, y, w, h)
+        cell = self.cell
+        cell.rect, cell.angle = rect, angle
+        self.sync_transform()
+        self.update()
+        self.view.viewport().update()
+
+    def end_free(self) -> None:
+        st, self._free = self._free, None
+        self.setCursor(Qt.CursorShape.SizeAllCursor)
+        c = self.cell
+        if c.rect.to_list() != st["rect"].to_list() or c.angle != st["angle"]:
+            self.view.geometryEdited.emit(self.index, st["rect"], st["angle"])
+
     def mouseMoveEvent(self, event) -> None:
+        if self._free is not None:
+            self._free_move(event)
+            return
         if self._press is None:
             return
         delta = event.pos() - self._press
@@ -383,6 +586,9 @@ class CellItem(QGraphicsItem):
         self.view.crop_edited(self.index, clamp_crop(info.width, info.height, inner.aspect, moved), final=False)
 
     def mouseReleaseEvent(self, event) -> None:
+        if self._free is not None:
+            self.end_free()
+            return
         if self._press is not None and not self._drag_mode and self._press_crop is not None:
             if self.crop() != self._press_crop:
                 self.view.crop_edited(self.index, self.crop(), final=True, before=self._press_crop)
@@ -393,7 +599,7 @@ class CellItem(QGraphicsItem):
         self.setCursor(Qt.CursorShape.OpenHandCursor)
 
     def mouseDoubleClickEvent(self, event) -> None:
-        if self._on_remove_button(event.pos()):
+        if self.view.freeform or self._on_remove_button(event.pos()):
             return
         inner = self.inner()
         if self.view.project.frame == "polaroid" and event.pos().y() > inner.y + inner.h:
@@ -528,6 +734,7 @@ class CanvasView(QGraphicsView):
     cellMenuRequested = Signal(int, object)
     zoomChanged = Signal(str)
     captionRequested = Signal(int)  # cell index
+    geometryEdited = Signal(int, object, float)  # free mode: index, previous rect, previous angle
 
     def __init__(self, proxies: "ProxyCache", parent=None):
         super().__init__(parent)
@@ -542,6 +749,9 @@ class CanvasView(QGraphicsView):
         self.shape_path: QPainterPath | None = None
         self.drag_target = -1  # cell highlighted for "replace"
         self.drag_add = False  # whole sheet highlighted for "add"
+        self.swap_source = -1  # "swap with …" picked this cell; the next click swaps
+        self.freeform = False  # free arrangement: drag moves, handles resize and rotate
+        self._free_item: "CellItem | None" = None  # handle drag routed by the view
         self.zoom: float | None = None  # None = whole page, else 1.0 = print size on screen
         self._pan: QPointF | None = None
         self._scene = QGraphicsScene(self)
@@ -625,6 +835,45 @@ class CanvasView(QGraphicsView):
             self.setTransform(QTransform.fromScale(s, s))
         self.zoomChanged.emit(self.zoom_text())
 
+    def set_freeform(self, on: bool) -> None:
+        self.freeform = on
+        for item in self._cells:
+            item.setCursor(Qt.CursorShape.SizeAllCursor if on else Qt.CursorShape.OpenHandCursor)
+        self.refresh()  # bounding boxes grow for the handles
+        if on:
+            self.dragHint.emit("Freiform: Foto ziehen = verschieben · Ecken = Größe (Umschalt: frei) · "
+                               "Punkt oben = drehen · Rechtsklick: nach vorne/hinten")
+        else:
+            self.dragHint.emit("")
+
+    def drawForeground(self, painter: QPainter, rect: QRectF) -> None:
+        """Free mode: the handles of the selected photo stay visible above the others."""
+        super().drawForeground(painter, rect)
+        if self.freeform and 0 <= self.selected < len(self._cells):
+            item = self._cells[self.selected]
+            painter.save()
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setTransform(item.sceneTransform(), True)
+            item._paint_free_handles(painter)
+            painter.restore()
+
+    def content_rect(self) -> Rect:
+        from ..core.render import content_area
+
+        return content_area(self.project.profile, self.project.style)
+
+    def set_swap_source(self, index: int) -> None:
+        self.swap_source = index
+        self.dragHint.emit("Jetzt das Feld anklicken, mit dem getauscht werden soll (Esc: abbrechen)" if index >= 0 else "")
+        self.viewport().update()
+
+    def keyPressEvent(self, event) -> None:
+        if event.key() == Qt.Key.Key_Escape and self.swap_source >= 0:
+            self.set_swap_source(-1)
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
     def screen_px_per_mm(self) -> float:
         """Screen pixels (logical) per millimetre, from the monitor's physical size."""
         screen = self.screen()
@@ -677,12 +926,28 @@ class CanvasView(QGraphicsView):
             self.viewport().setCursor(Qt.CursorShape.ClosedHandCursor)
             event.accept()
             return
-        item = self.itemAt(event.position().toPoint())
-        if not isinstance(item, CellItem):
+        if self.freeform and event.button() == Qt.MouseButton.LeftButton and 0 <= self.selected < len(self._cells):
+            item = self._cells[self.selected]  # its handles win over photos lying on top of it
+            scene_pos = self.mapToScene(event.position().toPoint())
+            mode = item._free_hit(item.mapFromScene(scene_pos))
+            if mode is not None:
+                item.start_free(mode, scene_pos)
+                self._free_item = item
+                event.accept()
+                return
+        on_cell = any(isinstance(i, CellItem) for i in self.items(event.position().toPoint()))
+        if not on_cell:
             self.select(-1)
+            if self.swap_source >= 0:
+                self.set_swap_source(-1)
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event) -> None:
+        if self._free_item is not None:
+            shift = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+            self._free_item.free_move(self.mapToScene(event.position().toPoint()), shift)
+            event.accept()
+            return
         if self._pan is not None:
             d = event.position() - self._pan
             self._pan = event.position()
@@ -693,6 +958,11 @@ class CanvasView(QGraphicsView):
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event) -> None:
+        if self._free_item is not None:
+            item, self._free_item = self._free_item, None
+            item.end_free()
+            event.accept()
+            return
         if self._pan is not None and event.button() == Qt.MouseButton.MiddleButton:
             self._pan = None
             self.viewport().unsetCursor()

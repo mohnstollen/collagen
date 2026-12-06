@@ -231,6 +231,17 @@ class Project:
         if lb:
             self.locked.add(pa)
 
+    def restack(self, index: int, front: bool) -> int:
+        """Bring a cell to the front (drawn last) or send it to the back; returns its new index."""
+        if not 0 <= index < len(self.cells):
+            return index
+        cell = self.cells.pop(index)
+        if front:
+            self.cells.append(cell)
+            return len(self.cells) - 1
+        self.cells.insert(0, cell)
+        return 0
+
     def place_photo(self, cell_index: int, path: Path) -> None:
         """Put a photo into a cell. If it is already used elsewhere the two swap;
         otherwise the previous photo of the cell becomes unused."""

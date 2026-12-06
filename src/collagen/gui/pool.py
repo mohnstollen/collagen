@@ -39,6 +39,7 @@ class PhotoPool(QListWidget):
         self._items: dict[Path, QListWidgetItem] = {}
         self._state: dict[Path, tuple[bool, bool]] = {}
         self._quality: dict = {}
+        self._elsewhere: dict[Path, str] = {}  # calendar: "Jan, Mär" where else a photo is used
         self._collapse = False
         proxies.ready.connect(self._on_proxy)
         self.itemDoubleClicked.connect(lambda it: self.toggleUsed.emit([it.data(ROLE_PATH)]))
@@ -56,6 +57,16 @@ class PhotoPool(QListWidget):
             self._state[p] = (p in used, p in focus)
             self._update_icon(p)
         self._apply_collapse()
+
+    def set_elsewhere(self, elsewhere: dict[Path, str]) -> None:
+        """Calendar: mark photos that are already used on other pages."""
+        if elsewhere == self._elsewhere:
+            return
+        changed = set(elsewhere) | set(self._elsewhere)
+        self._elsewhere = dict(elsewhere)
+        for p in changed:
+            if p in self._items:
+                self._update_icon(p)
 
     def set_quality(self, quality: dict) -> None:
         self._quality = quality
@@ -125,6 +136,13 @@ class PhotoPool(QListWidget):
             painter.drawPolygon(tri)
             painter.setPen(QColor("white"))
             painter.drawText(THUMB - 27, 9, 24, 15, Qt.AlignmentFlag.AlignCenter, "!")
+        elsewhere = self._elsewhere.get(path)
+        if elsewhere:  # small calendar badge: used on another page
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(30, 90, 170, 215))
+            painter.drawRoundedRect(4, THUMB - 22, 18, 18, 4, 4)
+            painter.setPen(QColor("white"))
+            painter.drawText(4, THUMB - 22, 18, 18, Qt.AlignmentFlag.AlignCenter, "▦")
         if focus:
             painter.setBrush(QColor(0, 0, 0, 160))
             painter.setPen(Qt.PenStyle.NoPen)
@@ -135,6 +153,9 @@ class PhotoPool(QListWidget):
         item.setIcon(QIcon(canvas))
         text = path.name
         tip = f"{path}\n{'in der Collage' if used else 'nicht verwendet'}{' · Hauptbild' if focus else ''}"
+        if elsewhere:
+            text += f"\nauch: {elsewhere}"
+            tip += f"\nSchon verwendet auf: {elsewhere}"
         if q is not None:
             short = [h for h in q.hints if not h.startswith("Serie")]
             if q.group is not None:

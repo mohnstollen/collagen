@@ -50,7 +50,9 @@ git -C ~/collagen pull
    - im Terminal: `~/collagen/collagen.sh ~/Bilder/Collage_Januar`
 3. Die Fotos erscheinen im **Fotopool** (links). Ziehe die gewünschten Fotos auf die Collage –
    einzeln oder mehrere markiert (Strg/Umschalt + Klick). Collagen ordnet sie automatisch an.
-   „Alle in die Collage“ übernimmt alle auf einmal.
+   „Alle in die Collage“ übernimmt alle auf einmal (ab 25 Fotos fragt Collagen nach, weil die
+   Fotos sonst nur wenige Zentimeter groß werden). **Auswählen …** (Strg+Umschalt+A) wählt
+   automatisch die besten N Fotos: je Serie das beste, ohne unscharfe, über die Aufnahmezeit verteilt.
 4. Ungeeignete Fotos nimmst du mit dem **×** (erscheint beim Überfahren eines Fotos) wieder heraus.
    Sie bleiben im Fotopool.
 5. Kommen später Fotos in den Ordner dazu, erscheinen sie automatisch im Fotopool.
@@ -75,8 +77,13 @@ Kalender_2027/
 
 Erkannt werden auch Namen wie `Januar`, `1 Jan`, `2027-03` oder `Titel`. Alternativ sortiert
 Collagen alle Fotos eines Ordners **nach Aufnahmedatum** in die Monate (optional nur ein Jahr).
-Ohne Ordner entsteht ein leerer Kalender; **Datei → Ordner öffnen …** weist dann der gerade
-gezeigten Seite einen Ordner zu.
+Die dritte Möglichkeit ist ein **gemeinsamer Fotopool**: Alle Fotos eines Ordners stehen auf
+jeder Seite zur Auswahl, und du ziehst pro Monat die passenden in die Collage. Fotos, die schon
+auf einer anderen Seite verwendet werden, tragen im Fotopool ein blaues Kalender-Zeichen und
+„auch: Jan, Mär“.
+
+Ohne Ordner entsteht ein leerer Kalender. **Datei → Ordner öffnen …** fragt dann, ob der Ordner
+**für alle Seiten** (gemeinsamer Fotopool) oder **nur für die gezeigte Seite** gelten soll.
 
 - **Seitenleiste** über der Collage: Seite anklicken oder Strg+Bild auf / Strg+Bild ab.
   Punkt = Ampel der Seite, ⚠ = Foto kommt auf mehreren Seiten vor.
@@ -93,7 +100,10 @@ gezeigten Seite einen Ordner zu.
 | Ausschnitt verschieben | Foto in der Collage mit der Maus ziehen |
 | Zoomen im Feld | Mausrad über dem Foto |
 | Ausschnitt zurücksetzen | Doppelklick auf das Foto (oder Taste `0`) |
-| Zwei Fotos tauschen | **Strg** gedrückt halten und Foto auf ein anderes Feld ziehen |
+| Zwei Fotos tauschen (Layout bleibt) | **⇄**-Knopf auf dem Foto (erscheint beim Überfahren) auf ein anderes Foto ziehen, oder **Strg**+Ziehen, oder Rechtsklick → „Mit anderem Feld tauschen …“ und dann das Ziel anklicken |
+| Foto durch ein ähnliches ersetzen | Rechtsklick → „Ersetzen durch ähnliches Foto“ (andere Fotos derselben Serie oder vom selben Moment aus dem Fotopool) |
+| Fotos frei anordnen | **Freiform** (Taste `F`): Foto ziehen = verschieben, Ecken = Größe (Umschalt: Seitenverhältnis frei), Punkt oben = drehen (rastet bei 0°/15°-Schritten ein, Umschalt: frei). So bearbeitete Fotos behalten ihren Platz beim Neu-Würfeln |
+| Nach vorne / hinten | Rechtsklick → „Ganz nach vorne / hinten“ (Strg+] / Strg+[) |
 | Fotos hinzufügen | aus dem Fotopool auf die Collage ziehen (auch mehrere markierte) |
 | Foto ersetzen | mit **Strg** aus dem Fotopool auf ein Foto der Collage ziehen |
 | Foto aus der Collage nehmen | **×** auf dem Foto, Taste Entf, oder mit Strg zurück in den Fotopool ziehen |
@@ -105,6 +115,8 @@ gezeigten Seite einen Ordner zu.
 | Andere Layout-Vorschläge | **Neu würfeln** (Taste `R`) oder Vorschlag rechts anklicken |
 | Rückgängig / Wiederholen | Strg+Z / Strg+Umschalt+Z |
 | Exportieren | Strg+E |
+| Druckprobe | **Datei → Druckprobe** (Strg+P): PDF mit einem A4-Ausschnitt in Originalgröße um das gewählte Foto, mit 50-mm-Messbalken. Mit „Tatsächlicher Größe“ drucken |
+| Hell / Dunkel | **Ansicht → Design**: wie das System, Hell oder Dunkel |
 | Projekt speichern | Strg+S (Datei `*.collagen`); ungespeicherte Änderungen werden jede Minute gesichert und nach einem Absturz beim nächsten Start angeboten |
 
 ### Layout-Arten
@@ -118,11 +130,14 @@ Rechts unter **Layout → Art**:
 | **Nebeneinander** | alle Fotos in einer Reihe oder Spalte (oder zwei Reihen), gut für Panoramas |
 | **Kreuz und quer** | Fotos leicht gedreht und überlappend verteilt; **Drehung bis** legt den Winkel fest |
 | **Polaroid** | weiße Karten mit breitem unteren Rand, als „gestreut“ oder „geordnet“ |
-| **Form** | Fotos füllen ein **Herz**, einen **Kreis**, einen **Stern** oder einen **Text** (z. B. „2027“) |
+| **Form** | Fotos füllen ein **Herz**, einen **Kreis**, einen **Stern**, einen **Text** (z. B. „2027“) oder eine **eigene Form** aus einer SVG- oder PNG-Datei (transparenter Hintergrund oder dunkle Form auf hellem Grund) |
 
 Bei *Kreuz und quer* und *Polaroid* ist **Schatten** (unter Gestaltung) automatisch an. Jedes
 **Neu würfeln** ergibt eine neue Streuung. Bei *Form* bleibt der Hintergrund außerhalb der Form
 frei – eine Hintergrundfarbe unter Gestaltung lässt die Form gut hervortreten.
+
+Unter *Gestaltung → Deko* gibt es **Klebeband**, **Pinnnadeln** oder beides gemischt. Position,
+Winkel und Farbe variieren pro Foto, bleiben aber beim erneuten Öffnen gleich (nicht bei Formen).
 
 ### Smart Crop (Gesichter)
 
@@ -170,7 +185,8 @@ Datei passt, und vermerkt das im Exportbericht.
 ~/collagen/collagen.sh render ~/Bilder/Collage_März -o ~/Bilder/März.jpg --layout polaroid --angle 8
 ```
 
-`--help` zeigt alle Optionen (Layout, Variante, Form, Text, Drehung, Schatten, Abstand, Rand, Rahmen, Hintergrund, Profil).
+`--help` zeigt alle Optionen (Layout, Variante, Form, Text, Drehung, Schatten, Deko, Abstand, Rand, Rahmen, Hintergrund, Profil).
+`--shape` nimmt auch eine SVG- oder PNG-Datei als eigene Form, `--deko tape|pin|mixed` klebt die Fotos auf.
 
 Ganzer Kalender ohne Oberfläche (aus Unterordnern, nach Datum oder aus einem gespeicherten Kalenderprojekt):
 

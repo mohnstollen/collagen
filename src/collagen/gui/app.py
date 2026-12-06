@@ -11,6 +11,7 @@ from PySide6.QtWidgets import QApplication
 
 from ..core.project import FILE_SUFFIX
 from .mainwindow import MainWindow
+from .theme import apply_theme
 
 
 def run(argv: list[str]) -> int:
@@ -21,6 +22,9 @@ def run(argv: list[str]) -> int:
     install_translations(app)
     app.setWindowIcon(QIcon(str(Path(__file__).resolve().parents[1] / "data" / "collagen.svg")))
     win = MainWindow()
+    mode = str(win.settings.value("theme", "system"))
+    if mode != "system":
+        apply_theme(mode)
     win.show()
     win.offer_recovery()
     open_args(win, [Path(a) for a in argv if not a.startswith("-")])

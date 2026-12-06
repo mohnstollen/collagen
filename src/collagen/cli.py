@@ -17,6 +17,16 @@ from .core.render import Background, Style, content_area, export
 from .core.shapes import ShapeSpec
 
 
+def shape_from_arg(value: str, text: str) -> ShapeSpec:
+    """``--shape``: a built-in name or the path of an SVG/PNG shape."""
+    if value in ("heart", "circle", "star", "text"):
+        return ShapeSpec(value, text)
+    path = Path(value).expanduser()
+    if not path.is_file():
+        raise SystemExit(f"Form nicht gefunden: {value} (heart, circle, star, text oder eine SVG-/PNG-Datei)")
+    return ShapeSpec("custom", text, str(path.resolve()))
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="collagen render", description="Collage aus einem Ordner erzeugen.")
     p.add_argument("inputs", nargs="*", type=Path, help="Ordner und/oder Bilddateien")
@@ -34,10 +44,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--border-color", default="#ffffff")
     p.add_argument("--radius", type=float, default=0.0, help="Eckenradius in mm")
     p.add_argument("--background", default="#ffffff", help="Hintergrundfarbe")
-    p.add_argument("--shape", choices=("heart", "circle", "star", "text"), default="heart", help="Form für --layout shape")
+    p.add_argument("--shape", default="heart",
+                   help="Form für --layout shape: heart, circle, star, text oder eine SVG-/PNG-Datei")
     p.add_argument("--text", default="2027", help="Text für --shape text")
     p.add_argument("--angle", type=float, default=10.0, help="max. Drehung für scatter/polaroid (Grad)")
     p.add_argument("--shadow", action="store_true", help="Schatten (Standard bei scatter/polaroid)")
+    p.add_argument("--deko", "--deco", dest="deco", choices=("none", "tape", "pin", "mixed"), default="none",
+                   help="Klebeband (tape), Pinnnadeln (pin) oder beides (mixed) auf den Fotos")
     p.add_argument("--quality", type=int, default=95)
     p.add_argument("--no-smart-crop", action="store_true", help="Gesichter beim Zuschnitt nicht berücksichtigen")
     return p
@@ -85,6 +98,7 @@ def main(argv: list[str]) -> int:
         radius_mm=args.radius,
         background=Background(color=args.background),
         shadow=args.shadow or args.layout in ("scatter", "polaroid"),
+        deco=args.deco,
     )
     th = Thresholds()
     req = LayoutRequest(
@@ -96,7 +110,7 @@ def main(argv: list[str]) -> int:
         zones=profile.zones,
         thresholds=th,
         keep_order=args.keep_order,
-        shape=ShapeSpec(args.shape, args.text),
+        shape=shape_from_arg(args.shape, args.text),
         max_angle=args.angle,
     )
     faces = {} if args.no_smart_crop else detect_faces_for([p.path for p in photos])

@@ -10,6 +10,7 @@ from typing import Callable
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 
+from .deco import DECO_PAD_MM, Pin, Tape, deco_for, tape_polygon
 from .layout import CAPTION_EM, CAPTION_INK, Layout, Rect, Thresholds, caption_area, cell_dpi, photo_area, visible_pixels
 from .shapes import rasterize, rings_in_box
 from .photos import SRGB_ICC_BYTES, PhotoInfo, load_image
@@ -50,6 +51,7 @@ class Style:
     radius_mm: float = 0.0
     shadow: bool = False
     smart_crop: bool = True  # keep detected faces in the picture
+    deco: str = "none"  # none | tape | pin | mixed (not in shape collages)
     background: Background = field(default_factory=Background)
 
     def to_dict(self) -> dict:
@@ -289,6 +291,13 @@ def render(
                 layer, sh, dx - pad + round(pm.length(SHADOW_OFFSET_MM[0])), dy - pad + round(pm.length(SHADOW_OFFSET_MM[1]))
             )
         _composite(layer, rgba, dx, dy)
+        if style.deco != "none" and layout.shape is None:
+            items = deco_for(cell.rect.w, cell.rect.h, style.deco, info.path.name, idx)
+            if items:
+                deco = draw_deco(items, cw, ch, px_per_mm)
+                if abs(cell.angle) > 0.01:
+                    deco = deco.rotate(-cell.angle, resample=Image.Resampling.BICUBIC, expand=True)
+                _composite(layer, deco, round(cx - deco.width / 2), round(cy - deco.height / 2))
         if progress:
             progress(idx + 1, total)
 
@@ -301,6 +310,44 @@ def render(
         layer.putalpha(Image.fromarray(a.astype(np.uint8), "L"))
     canvas.alpha_composite(layer)
     return canvas.convert("RGB")
+
+
+def draw_deco(items: list, cw: int, ch: int, px_per_mm: float) -> Image.Image:
+    """Tape and pins of one cell as an RGBA image centred on the cell
+    (``cw`` × ``ch`` px plus a margin for parts that stick out)."""
+    pad = round(DECO_PAD_MM * px_per_mm)
+    size = (cw + 2 * pad, ch + 2 * pad)
+    k = px_per_mm
+
+    def pt(x, y):
+        return (pad + x * k, pad + y * k)
+
+    shadow = Image.new("L", size, 0)
+    sd = ImageDraw.Draw(shadow)
+    top = Image.new("RGBA", size, (0, 0, 0, 0))
+    td = ImageDraw.Draw(top)
+    for it in items:
+        if isinstance(it, Tape):
+            poly = tape_polygon(it)
+            sd.polygon([pt(x + 0.25, y + 0.45) for x, y in poly], fill=70)
+            td.polygon([pt(x, y) for x, y in poly], fill=it.color)
+        elif isinstance(it, Pin):
+            r = it.r
+            sd.ellipse([pt(it.cx - r + 0.9, it.cy - r + 1.4), pt(it.cx + r + 0.9, it.cy + r + 1.4)], fill=120)
+            base = hex_to_rgb(it.color)
+            dark = tuple(max(0, int(c * 0.62)) for c in base)
+            td.ellipse([pt(it.cx - r, it.cy - r), pt(it.cx + r, it.cy + r)], fill=dark + (255,))
+            r2 = r * 0.86
+            td.ellipse([pt(it.cx - r2 - r * 0.06, it.cy - r2 - r * 0.08), pt(it.cx + r2 - r * 0.06, it.cy + r2 - r * 0.08)],
+                       fill=base + (255,))
+            h = r * 0.32
+            hx, hy = it.cx - r * 0.33, it.cy - r * 0.36
+            td.ellipse([pt(hx - h, hy - h), pt(hx + h, hy + h)], fill=(255, 255, 255, 170))
+    shadow = shadow.filter(ImageFilter.GaussianBlur(max(0.5, 0.6 * k)))
+    out = Image.new("RGBA", size, (0, 0, 0, 0))
+    out.putalpha(shadow)
+    out.alpha_composite(top)
+    return out
 
 
 @dataclass
@@ -451,3 +498,82 @@ def export(
         quality=quality if is_jpeg else None,
         note=note,
     )
+
+
+# ---------------------------------------------------------------- test print
+A4_MM = (210.0, 297.0)
+PROOF_MARGIN_MM = 12.0
+PROOF_LABEL_MM = 16.0
+
+
+def proof_region(profile: Profile, center: tuple[float, float], paper: tuple[float, float] = A4_MM) -> Rect:
+    """The part of the page (trim coordinates, mm) that fits on the paper at
+    100 %, centred on ``center`` as far as the page allows."""
+    aw = paper[0] - 2 * PROOF_MARGIN_MM
+    ah = paper[1] - 2 * PROOF_MARGIN_MM - PROOF_LABEL_MM
+    w, h = min(aw, profile.width_mm), min(ah, profile.height_mm)
+    x = min(max(center[0] - w / 2, 0.0), profile.width_mm - w)
+    y = min(max(center[1] - h / 2, 0.0), profile.height_mm - h)
+    return Rect(x, y, w, h)
+
+
+def proof_sheet(
+    path: Path,
+    profile: Profile,
+    layout: Layout,
+    photos: list[PhotoInfo],
+    crops: dict[int, Crop] | None = None,
+    style: Style | None = None,
+    center: tuple[float, float] | None = None,
+    paper: tuple[float, float] = A4_MM,
+    progress: Callable[[int, int], None] | None = None,
+) -> Rect:
+    """Write a PDF test print: a region of the collage at original size on A4,
+    with a 50 mm scale bar to check that the printer did not scale it.
+
+    Returns the region (mm) that is on the sheet.
+    """
+    from PIL import ImageFont
+
+    from .shapes import find_font
+
+    if center is None:
+        center = (profile.width_mm / 2, profile.height_mm / 2)
+    region = proof_region(profile, center, paper)
+    img = render(profile, layout, photos, crops, style, progress=progress)
+    pm = PxMapper(profile)
+    part = img.crop(pm.rect(region))
+    del img
+    dpi = profile.dpi
+    k = pm.length(1.0)
+    sheet = Image.new("RGB", (round(paper[0] * k), round(paper[1] * k)), "white")
+    ox, oy = round(PROOF_MARGIN_MM * k), round(PROOF_MARGIN_MM * k)
+    sheet.paste(part, (ox, oy))
+    d = ImageDraw.Draw(sheet)
+    d.rectangle([ox - 1, oy - 1, ox + part.width, oy + part.height], outline=(150, 150, 150), width=max(1, round(0.15 * k)))
+    font_path = find_font()
+    size = round(2.6 * k)
+    font = ImageFont.truetype(font_path, size) if font_path else ImageFont.load_default(size)
+    small = ImageFont.truetype(font_path, round(2.1 * k)) if font_path else ImageFont.load_default(round(2.1 * k))
+    ty = oy + part.height + round(3 * k)
+    # scale bar: exactly 50 mm
+    bar = round(50 * k)
+    d.rectangle([ox, ty, ox + bar, ty + round(1.2 * k)], fill=(30, 30, 30))
+    for mm in range(0, 51, 10):
+        x = ox + round(mm * k)
+        d.line([x, ty - round(1.2 * k), x, ty + round(1.2 * k)], fill=(30, 30, 30), width=max(1, round(0.2 * k)))
+    d.text((ox + bar + round(3 * k), ty - round(0.8 * k)), "50 mm – bitte nachmessen", font=font, fill=(30, 30, 30))
+    d.text(
+        (ox, ty + round(4 * k)),
+        f"Druckprobe in Originalgröße · Ausschnitt {region.x:.0f}–{region.x + region.w:.0f} × "
+        f"{region.y:.0f}–{region.y + region.h:.0f} mm von {profile.width_mm:g} × {profile.height_mm:g} mm",
+        font=small, fill=(90, 90, 90),
+    )
+    d.text(
+        (ox, ty + round(7.5 * k)),
+        "Beim Drucken „Tatsächliche Größe“ bzw. 100 % wählen, nicht „An Seite anpassen“.",
+        font=small, fill=(90, 90, 90),
+    )
+    path = Path(path)
+    sheet.save(path, "PDF", resolution=float(dpi))
+    return region

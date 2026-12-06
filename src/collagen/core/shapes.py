@@ -12,12 +12,14 @@ import shutil
 import subprocess
 from dataclasses import dataclass
 from functools import lru_cache
+from pathlib import Path
 
 import numpy as np
 
 from .units import MM_PER_INCH  # noqa: F401  (kept for callers converting units)
 
-SHAPES = {"heart": "Herz", "circle": "Kreis", "star": "Stern", "text": "Text / Zahl"}
+SHAPES = {"heart": "Herz", "circle": "Kreis", "star": "Stern", "text": "Text / Zahl", "custom": "Eigene Form (SVG/PNG) …"}
+CUSTOM_SUFFIXES = (".svg", ".png", ".webp", ".gif", ".bmp", ".jpg", ".jpeg", ".tif", ".tiff")
 
 FONT_CANDIDATES = [
     "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
@@ -32,20 +34,26 @@ FONT_CANDIDATES = [
 class ShapeSpec:
     name: str = "heart"
     text: str = "2027"
+    path: str = ""  # custom shape: an SVG or a PNG (transparent or dark on light)
 
     def to_dict(self) -> dict:
-        return {"name": self.name, "text": self.text}
+        d = {"name": self.name, "text": self.text}
+        if self.path:
+            d["path"] = self.path
+        return d
 
     @classmethod
     def from_dict(cls, d: dict | None) -> "ShapeSpec | None":
         if not d:
             return None
-        return cls(str(d.get("name", "heart")), str(d.get("text", "2027")))
+        return cls(str(d.get("name", "heart")), str(d.get("text", "2027")), str(d.get("path", "")))
 
     @property
     def label(self) -> str:
         if self.name == "text":
             return f"„{self.text}“"
+        if self.name == "custom":
+            return f"Form „{Path(self.path).stem}“" if self.path else "Eigene Form"
         return SHAPES.get(self.name, self.name)
 
 
@@ -121,6 +129,97 @@ def _text(text: str) -> list[np.ndarray]:
     return rings or _circle()
 
 
+def _contours(mask: np.ndarray) -> list[np.ndarray]:
+    """Rings (even-odd) of a binary mask, simplified to about 1 ‰ of its size."""
+    import cv2
+
+    arr = np.pad(mask.astype(np.uint8), 2)
+    contours, _ = cv2.findContours(arr, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_NONE)
+    eps = max(0.8, max(arr.shape) / 800)
+    min_area = arr.shape[0] * arr.shape[1] * 2e-4
+    rings = []
+    for c in contours:
+        if cv2.contourArea(c) < min_area:
+            continue
+        approx = cv2.approxPolyDP(c, eps, True).reshape(-1, 2).astype(float)
+        if len(approx) >= 3:
+            rings.append(approx)
+    return rings
+
+
+def _svg_image(path: Path, size: int = 800):
+    """Render an SVG with Qt into a PIL RGBA image (long side ``size`` px)."""
+    from PIL import Image
+    from PySide6.QtCore import QRectF
+    from PySide6.QtGui import QImage, QPainter
+    from PySide6.QtSvg import QSvgRenderer
+
+    r = QSvgRenderer(str(path))
+    if not r.isValid():
+        raise ValueError(f"SVG lässt sich nicht lesen: {path.name}")
+    vb = r.viewBoxF()
+    w, h = (vb.width(), vb.height()) if vb.width() > 0 and vb.height() > 0 else (r.defaultSize().width(), r.defaultSize().height())
+    if w <= 0 or h <= 0:
+        w = h = 1
+    k = size / max(w, h)
+    iw, ih = max(1, round(w * k)), max(1, round(h * k))
+    img = QImage(iw, ih, QImage.Format.Format_RGBA8888)
+    img.fill(0)
+    p = QPainter(img)
+    r.render(p, QRectF(0, 0, iw, ih))
+    p.end()
+    buf = bytes(img.constBits())[: iw * ih * 4]
+    return Image.frombuffer("RGBA", (iw, ih), buf, "raw", "RGBA", img.bytesPerLine(), 1).copy()
+
+
+def shape_mask(path: Path, size: int = 800) -> np.ndarray:
+    """Boolean mask of a custom shape file.
+
+    Transparent images use their alpha channel; opaque ones are read as a dark
+    shape on a light background (inverted automatically if the edge is dark).
+    """
+    from PIL import Image, ImageOps
+
+    path = Path(path)
+    if path.suffix.lower() == ".svg":
+        img = _svg_image(path, size)
+    else:
+        with Image.open(path) as im:
+            img = ImageOps.exif_transpose(im)
+            img.thumbnail((size, size))
+            img = img.convert("RGBA")
+    a = np.asarray(img.getchannel("A"))
+    if a.min() < 128 and (a > 127).any():
+        mask = a > 127
+    else:
+        lum = np.asarray(img.convert("L"))
+        mask = lum < 128
+        edge = np.concatenate([mask[0], mask[-1], mask[:, 0], mask[:, -1]])
+        if edge.mean() > 0.5:
+            mask = ~mask
+    if not mask.any() or mask.all():
+        raise ValueError(f"In „{path.name}“ ist keine Form zu erkennen.")
+    return mask
+
+
+def _custom(path: str) -> list[np.ndarray]:
+    try:
+        rings = _contours(shape_mask(Path(path)))
+    except (OSError, ValueError, ImportError):
+        rings = []
+    return rings or _circle()  # a missing file must not break a project
+
+
+def check_custom(path: Path) -> str | None:
+    """Error message if ``path`` cannot be used as a shape, else None."""
+    try:
+        if not _contours(shape_mask(Path(path))):
+            return "Die Form ist zu klein oder zu zerklüftet."
+    except (OSError, ValueError, ImportError) as e:
+        return str(e) or "Datei lässt sich nicht lesen."
+    return None
+
+
 @lru_cache(maxsize=32)
 def unit_shape(spec: ShapeSpec) -> tuple[tuple[Ring, ...], float]:
     """Rings normalised to the unit box, and the shape's aspect ratio (w/h)."""
@@ -130,6 +229,8 @@ def unit_shape(spec: ShapeSpec) -> tuple[tuple[Ring, ...], float]:
         raw = _star()
     elif spec.name == "text":
         raw = _text(spec.text)
+    elif spec.name == "custom":
+        raw = _custom(spec.path)
     else:
         raw = _heart()
     rings, aspect = _normalise(raw)

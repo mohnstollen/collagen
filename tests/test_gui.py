@@ -321,7 +321,8 @@ def test_calendar_folder_for_empty_page_save_and_export(app, win, calendar_dir, 
     assert all(not p.cells for p in cal.pages)
     w.show_page(5)
     assert not w.project.photos and w.empty_hint.isVisible() and "Mai" in w.empty_hint.text()
-    w.open_folder(photo_dir)  # in calendar mode the folder belongs to the current page
+    monkeypatch.setattr(w, "_ask_folder_scope", lambda folder: "page")
+    w.open_folder(photo_dir)  # "Nur für Mai": the folder belongs to the current page
     assert w.calendar is cal and cal.pages[5].watch_folder == photo_dir and len(cal.pages[5].photos) == 5
     w.add_all_btn.click()
     wait(app, layout_ready(w))
@@ -501,3 +502,211 @@ def test_lock_cell_keeps_place_on_reroll(app, win, photo_dir):
     assert not w.project.locked
     w.undo.undo()
     assert w.project.locked == {path}
+
+
+def test_swap_mode_by_click(app, win, photo_dir):
+    w = win
+    open_and_fill(app, w, photo_dir)
+    view = w.canvas
+    a, b = w.project.cells[0].path, w.project.cells[3].path
+    view.set_swap_source(0)
+    assert "anklicken" in w.statusBar().currentMessage()
+    view.viewport().repaint()  # dashed outline of the source
+    item = view._cells[3]
+    pos = view.mapFromScene(item.mapToScene(item.rect().center()))
+    QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, pos)
+    wait(app, lambda: w.project.cells[0].path == b)
+    assert w.project.cells[3].path == a and view.swap_source == -1
+    # Esc cancels the mode
+    view.set_swap_source(1)
+    QTest.keyClick(view.viewport(), Qt.Key.Key_Escape)
+    assert view.swap_source == -1
+    # the ⇄ handle sits next to the × button
+    view.select(2)
+    c, _r = view._cells[2].swap_button()
+    assert view._cells[2]._on_swap_button(c) and not view._cells[2]._on_swap_button(view._cells[2].remove_button()[0])
+
+
+def test_many_photos_warning_and_auto_select(app, win, tmp_path, monkeypatch):
+    from conftest import make_photo
+
+    import collagen.gui.mainwindow as mw
+
+    d = tmp_path / "Viele"
+    d.mkdir()
+    for i in range(30):
+        make_photo(d / f"f{i:02d}.jpg", (900, 600), ((i * 37) % 255, 90, 150 - i * 3), date=f"2026:07:01 {8 + i // 4:02d}:{i % 4 * 10:02d}:00")
+    w = win
+    w.open_folder(d)
+    asked = []
+    monkeypatch.setattr(mw, "confirm_many", lambda *a: asked.append(a[1]) or "cancel")
+    w.add_all_btn.click()
+    assert asked == [30] and not w.project.active_photos()
+    # "Automatisch auswählen": the dialog picks N photos
+    monkeypatch.setattr(mw, "confirm_many", lambda *a: "select")
+    monkeypatch.setattr(mw.AutoSelectDialog, "exec", lambda self: (self.count.setValue(12), 1)[-1])
+    w.add_all_btn.click()
+    wait(app, layout_ready(w))
+    assert len(w.project.active_photos()) == 12 and len(w.project.cells) == 12
+    # replace a cell by a similar photo from the pool
+    path = w.project.cells[0].path
+    pool = [p for p in w.project.photos if p in w.project.excluded]
+    w.replace_cell(0, pool[0])
+    assert w.project.cells[0].path == pool[0] and path in w.project.excluded
+    w.undo.undo()
+    assert w.project.cells[0].path == path
+    # "Trotzdem alle"
+    monkeypatch.setattr(mw, "confirm_many", lambda *a: "all")
+    w.add_all_btn.click()
+    wait(app, lambda: len(w.project.cells) == 30 and w._pending_cmd is None and w.layout_busy.text() == "")
+
+
+def test_calendar_shared_folder_on_all_pages(app, win, calendar_dir, photo_dir, monkeypatch):
+    w = win
+    cal = open_calendar(app, w, calendar_dir, use=False)
+    monkeypatch.setattr(w, "_ask_folder_scope", lambda folder: "all")
+    w.open_folder(photo_dir)
+    assert cal.shared_folder == photo_dir and len(cal.shared) == 5
+    for i in (0, 4, 7):
+        assert set(cal.shared) <= set(cal.pages[i].photos)
+    shared = cal.shared[0]
+    w.show_page(4)
+    assert w.pool.count() == 5  # the folder is still offered after switching months
+    w.add_to_collage([shared])
+    wait(app, layout_ready(w))
+    w.show_page(7)
+    assert shared in w.pool._elsewhere and "Apr" in w.pool._elsewhere[shared]
+    assert "auch: Apr" in w.pool._items[shared].text()
+    # a new photo in the shared folder appears on every page
+    from conftest import make_photo
+
+    make_photo(photo_dir / "neu.jpg", (1600, 1200), (10, 200, 10))
+    w._check_folder()
+    assert photo_dir / "neu.jpg" in cal.pages[2].photos and photo_dir / "neu.jpg" in w.project.photos
+    # removing from the pool removes it everywhere (but not where it is used)
+    w._remove_photos([shared])
+    assert shared not in cal.shared and shared not in cal.pages[1].photos
+    assert shared in cal.pages[4].active_photos()
+    w.undo.undo()
+    assert shared in w.calendar.shared and shared in w.calendar.pages[1].photos
+
+
+def test_freeform_move_resize_rotate(app, win, photo_dir):
+    w = win
+    open_and_fill(app, w, photo_dir)
+    view = w.canvas
+    w.free_btn.click()
+    assert view.freeform and w.act_free.isChecked()
+    wait(app, lambda: w.proxies.pending() == 0)
+    item = view._cells[1]
+    path = item.cell.path
+    r0 = item.cell.rect
+
+    def drag(item, local_from, local_to):
+        a = view.mapFromScene(item.mapToScene(local_from))
+        b = view.mapFromScene(item.mapToScene(local_to))
+        QTest.mousePress(view.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, a)
+        for k in range(1, 6):
+            QTest.mouseMove(view.viewport(), a + (b - a) * k / 5)
+        QTest.mouseRelease(view.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, b)
+
+    # move: drag the body by 10 mm to the right (or left if at the edge)
+    c = item.rect().center()
+    dx = 10.0 if r0.x + r0.w + 12 < w.project.profile.width_mm else -10.0
+    drag(item, c, c + QPointF(dx, 0))
+    item = view._cells[1]
+    assert item.cell.rect.x == pytest.approx(r0.x + dx, abs=1.0) and path in w.project.locked
+    assert w.project.layout_label == "Eigene Anordnung"
+    w.undo.undo()
+    assert w.project.cells[1].rect.x == pytest.approx(r0.x, abs=1e-6) and path not in w.project.locked
+    w.undo.redo()
+    # resize from the bottom-right corner (keeps proportions)
+    item = view._cells[1]
+    view.select(1)
+    r1 = item.cell.rect
+    handles, _r = item.free_handles()
+    drag(item, handles["br"], handles["br"] - QPointF(r1.w * 0.3, r1.h * 0.3))
+    r2 = w.project.cells[1].rect
+    assert r2.w == pytest.approx(r1.w * 0.7, rel=0.08) and r2.aspect == pytest.approx(r1.aspect, rel=0.02)
+    assert r2.x == pytest.approx(r1.x, abs=0.5) and r2.y == pytest.approx(r1.y, abs=0.5)
+    # rotate with the handle above the photo
+    item = view._cells[1]
+    handles, _r = item.free_handles()
+    cen = item.rect().center()
+    drag(item, handles["rot"], cen + QPointF(40, -40))
+    assert w.project.cells[1].angle == pytest.approx(45, abs=3)
+    # the edited photo keeps its place when the others are arranged anew
+    rect = w.project.cells[1].rect.to_list()
+    w.reroll()
+    wait(app, layout_ready(w))
+    cell = next(c for c in w.project.cells if c.path == path)
+    assert cell.rect.to_list() == pytest.approx(rect, abs=1e-3)
+    # front / back
+    idx = next(i for i, c in enumerate(w.project.cells) if c.path == path)
+    w.restack(idx, False)
+    assert w.project.cells[0].path == path and view.selected == 0
+    w.free_btn.click()
+    assert not view.freeform
+
+
+def test_theme_deco_proof_and_custom_shape(app, win, photo_dir, tmp_path, monkeypatch):
+    from PySide6.QtGui import QPalette
+    from PySide6.QtWidgets import QFileDialog, QMessageBox
+
+    w = win
+    open_and_fill(app, w, photo_dir)
+    # design switch
+    w.set_theme("dark")
+    assert app.palette().color(QPalette.ColorRole.Window).lightness() < 128
+    assert w.settings.value("theme") == "dark"
+    w.set_theme("light")
+    assert app.palette().color(QPalette.ColorRole.Window).lightness() > 128
+    w.set_theme("system")
+
+    # deco
+    w.deco_combo.setCurrentIndex(w.deco_combo.findData("tape"))
+    w._on_deco()
+    assert w.project.style.deco == "tape"
+    assert w.canvas._cells[0].boundingRect().top() < w.canvas._cells[0].rect().top() - 10
+    w.canvas.viewport().repaint()
+    w.undo.undo()
+    assert w.project.style.deco == "none"
+
+    # test print around the selected photo
+    out = tmp_path / "probe.pdf"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **k: (str(out), "PDF (*.pdf)"))
+    shown = []
+    monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: shown.append(a[2]))
+    w.canvas.select(0)
+    w.proof_dialog()
+    wait(app, lambda: bool(shown), timeout=120)
+    assert out.read_bytes().startswith(b"%PDF") and "100 %" in shown[0]
+
+    # custom shape from a PNG
+    from PIL import ImageDraw
+
+    png = tmp_path / "wolke.png"
+    im = Image.new("RGBA", (300, 200), (0, 0, 0, 0))
+    ImageDraw.Draw(im).ellipse([0, 20, 300, 200], fill=(0, 0, 0, 255))
+    im.save(png)
+    w.kind_combo.setCurrentIndex(w.kind_combo.findData("shape"))
+    w._on_kind(0)
+    wait(app, layout_ready(w))
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a, **k: (str(png), ""))
+    w.shape_combo.setCurrentIndex(w.shape_combo.findData("custom"))
+    w._on_shape_chosen(0)
+    wait(app, layout_ready(w))
+    assert w.project.shape_spec.name == "custom" and w.project.shape_spec.path == str(png)
+    assert "wolke" in w.shape_combo.currentText()
+    # cancelling the file dialog keeps the shape
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a, **k: ("", ""))
+    w._on_shape_chosen(0)
+    assert w.project.shape_spec.path == str(png)
+
+
+def test_new_calendar_dialog_picks_shared_pool(app, win, photo_dir):
+    from collagen.gui.calendarui import NewCalendarDialog
+
+    dlg = NewCalendarDialog(str(photo_dir.parent))
+    dlg.folder.setText(str(photo_dir))  # no month folders -> shared pool
+    assert dlg.by_shared.isChecked() and dlg.mode() == "shared" and "jeder Seite" in dlg.preview.text()

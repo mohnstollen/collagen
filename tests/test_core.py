@@ -703,3 +703,177 @@ def test_project_locks_follow_the_place(photo_dir, tmp_path):
     loaded.excluded.add(b)
     loaded.relayout(infos)
     assert loaded.locked == set() and len(loaded.cells) == 4
+
+
+# ---------------------------------------------------------------- shared calendar pool, pre-selection
+def test_calendar_shared_pool_roundtrip(photo_dir, tmp_path):
+    from collagen.core.calendar import Calendar, build_calendar
+    from collagen.core.project import Project, read_infos
+
+    files = scan_folder(photo_dir)
+    infos, _ = read_infos(files)
+    cal = Calendar.from_template(Project())
+    cal.shared_folder = photo_dir
+    cal.add_shared(files, infos)
+    assert all(len(p.photos) == 5 and p.excluded == set(files) for p in cal.pages)
+    # use one photo on March; the others stay offered everywhere
+    cal.pages[3].excluded.discard(files[0])
+    cal.pages[3].relayout(infos)
+    assert cal.used_on() == {files[0]: [3]}
+
+    path = tmp_path / "k.collagen"
+    cal.save(path)
+    d = __import__("json").loads(path.read_text())
+    assert len(d["shared"]) == 5 and d["pages"][1]["photos"] == []  # implied by the shared pool
+    assert len(d["pages"][3]["photos"]) == 1
+    back = Calendar.from_dict(d, base=tmp_path)
+    assert back.shared == files and back.shared_folder == photo_dir
+    assert all(set(p.photos) == set(files) for p in back.pages)
+    assert back.pages[3].active_photos() == [files[0]] and back.pages[1].active_photos() == []
+
+    # removing from the shared pool keeps the photo where it is used
+    back.remove_shared(files[:2])
+    assert files[0] in back.pages[3].photos and files[0] not in back.pages[1].photos
+    assert files[1] not in back.pages[3].photos
+
+    imp = build_calendar(photo_dir, "shared", Project())
+    assert imp.calendar.shared_folder == photo_dir and len(imp.calendar.shared) == 5
+    assert all(len(p.photos) == 5 and not p.active_photos() for p in imp.calendar.pages)
+    assert imp.found == {0: 5}
+
+
+def _quality(score, group=None, best=True, blurry=False, phash="0" * 16):
+    from collagen.core.analysis import Metrics, Quality
+
+    return Quality(Metrics(100, 0, 0, 120, 50, phash), score, blurry=blurry, group=group, best_in_group=best)
+
+
+def test_auto_select_spreads_and_skips():
+    from datetime import datetime, timedelta
+
+    from collagen.core.photos import PhotoInfo
+    from collagen.core.selection import auto_select, average_size_cm, similar_photos, suggested_count
+
+    t0 = datetime(2026, 7, 1, 9)
+    paths = [Path(f"/x/{i:02d}.jpg") for i in range(30)]
+    # 20 photos in the first hour, then 10 over the rest of the day
+    times = [t0 + timedelta(minutes=3 * i) for i in range(20)] + [t0 + timedelta(hours=2 + i) for i in range(10)]
+    infos = {p: PhotoInfo(p, 4000, 3000, t, 0.0, 1) for p, t in zip(paths, times)}
+    ratings = {p: _quality(50 + i % 7) for i, p in enumerate(paths)}
+    ratings[paths[3]] = _quality(99, blurry=True)
+    ratings[paths[25]] = _quality(90, group=1, best=False)
+    ratings[paths[26]] = _quality(80, group=1, best=True)
+
+    sel = auto_select(paths, infos, ratings, 10)
+    assert len(sel) == 10 and sel == sorted(sel)
+    assert paths[3] not in sel and paths[25] not in sel
+    assert sum(1 for p in sel if paths.index(p) >= 20) >= 3  # the afternoon is represented
+    keep = auto_select(paths, infos, ratings, 4, keep={paths[25]})
+    assert paths[25] in keep and len(keep) == 4
+    # too few good photos: the reserve fills up, unflagged first
+    few = auto_select(paths[:5], infos, {**ratings, paths[0]: _quality(10, blurry=True)}, 5)
+    assert len(few) == 5
+    assert auto_select(paths, infos, {}, 6, spread=False) and len(auto_select(paths, infos, {}, 6)) == 6
+
+    # replacement candidates: same series first, then near in time
+    sim = similar_photos(paths[26], paths, infos, ratings)
+    assert sim[0] == paths[25] and paths[26] not in sim
+    assert 5 <= suggested_count(305.49, 316.24) <= 20
+    assert average_size_cm(300, 300, 9) == pytest.approx(10)
+
+
+# ---------------------------------------------------------------- custom shapes, deco, test print
+def test_custom_shape_from_png_and_svg(tmp_path):
+    from PIL import ImageDraw
+
+    from collagen.core.layout import LayoutRequest
+    from collagen.core.shapes import ShapeSpec, check_custom, shape_aspect, unit_shape
+
+    # transparent PNG: a wide ellipse
+    png = tmp_path / "ei.png"
+    im = Image.new("RGBA", (400, 200), (0, 0, 0, 0))
+    ImageDraw.Draw(im).ellipse([10, 10, 390, 190], fill=(200, 0, 0, 255))
+    im.save(png)
+    spec = ShapeSpec("custom", "", str(png))
+    assert check_custom(png) is None
+    rings, aspect = unit_shape(spec)
+    assert aspect == pytest.approx(380 / 180, rel=0.03) and len(rings) == 1
+    # opaque: dark shape on white, with a hole (ring)
+    jpg = tmp_path / "ring.png"
+    im = Image.new("RGB", (300, 300), "white")
+    d = ImageDraw.Draw(im)
+    d.ellipse([20, 20, 280, 280], fill="black")
+    d.ellipse([110, 110, 190, 190], fill="white")
+    im.save(jpg)
+    rings, aspect = unit_shape(ShapeSpec("custom", "", str(jpg)))
+    assert len(rings) == 2 and aspect == pytest.approx(1.0, rel=0.05)
+    # SVG via Qt
+    svg = tmp_path / "dreieck.svg"
+    svg.write_text('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 50">'
+                   '<polygon points="0,50 50,0 100,50" fill="black"/></svg>')
+    pytest.importorskip("PySide6.QtSvg")
+    assert check_custom(svg) is None
+    assert shape_aspect(ShapeSpec("custom", "", str(svg))) == pytest.approx(2.0, rel=0.05)
+    # unusable files: a message, and a missing file falls back to a circle
+    blank = tmp_path / "leer.png"
+    Image.new("RGB", (50, 50), "white").save(blank)
+    assert check_custom(blank)
+    assert unit_shape(ShapeSpec("custom", "", str(tmp_path / "fehlt.png")))[1] == pytest.approx(1.0, rel=0.05)
+    assert ShapeSpec.from_dict(spec.to_dict()) == spec and "ei" in spec.label
+
+
+def test_deco_rendered_and_deterministic(photo_dir):
+    from collagen.core.deco import deco_for
+    from collagen.core.layout import Cell, Layout, Rect
+    from collagen.core.photos import read_info
+    from collagen.core.render import Style, render
+
+    a = deco_for(80, 60, "tape", "x.jpg", 3)
+    assert a == deco_for(80, 60, "tape", "x.jpg", 3) and a
+    assert deco_for(80, 60, "none", "x.jpg", 3) == []
+    assert all(type(i).__name__ == "Pin" for i in deco_for(80, 60, "pin", "x.jpg", 1))
+    prf = Profile("t", 120, 100, 300)
+    info = read_info(sorted(photo_dir.iterdir())[0])
+    lay = Layout("custom", [Cell(Rect(20, 30, 80, 60), 0, 4.0)])
+    plain = render(prf, lay, [info], style=Style(), scale=0.25)
+    taped = render(prf, lay, [info], style=Style(deco="tape"), scale=0.25)
+    pinned = render(prf, lay, [info], style=Style(deco="pin"), scale=0.25)
+    import numpy as np
+
+    diff = np.abs(np.asarray(taped, dtype=int) - np.asarray(plain, dtype=int)).sum(axis=2)
+    ys, _xs = np.nonzero(diff > 30)
+    assert len(ys) > 50 and ys.min() < (30 / 25.4 * 75)  # the tape sticks out above the photo
+    assert np.abs(np.asarray(pinned, dtype=int) - np.asarray(plain, dtype=int)).sum() > 0
+    assert Style.from_dict(Style(deco="mixed").to_dict()).deco == "mixed"
+
+
+def test_proof_sheet_pdf(photo_dir, tmp_path):
+    from collagen.core.layout import Cell, Layout, Rect
+    from collagen.core.photos import read_info
+    from collagen.core.render import proof_region, proof_sheet
+
+    prf = lidl_a3_portrait()
+    r = proof_region(prf, (300, 10))  # clamped into the page
+    assert r.x + r.w == pytest.approx(prf.width_mm) and r.y == 0 and r.w <= 186 and r.h <= 257
+    small = Profile("klein", 100, 80, 150)
+    assert proof_region(small, (50, 40)).w == pytest.approx(100)
+    info = read_info(sorted(photo_dir.iterdir())[0])
+    out = tmp_path / "probe.pdf"
+    got = proof_sheet(out, small, Layout("custom", [Cell(Rect(10, 10, 60, 40), 0)]), [info], center=(50, 40))
+    assert got.w == pytest.approx(100)
+    data = out.read_bytes()
+    assert data.startswith(b"%PDF")
+    import re
+
+    box = re.search(rb"/MediaBox \[ ?0 0 ([\d.]+) ([\d.]+) ?\]", data)
+    assert box and float(box.group(1)) == pytest.approx(595.3, abs=1) and float(box.group(2)) == pytest.approx(841.9, abs=1)
+
+
+def test_restack_cells():
+    from collagen.core.layout import Rect
+    from collagen.core.project import Project, ProjectCell
+
+    prj = Project()
+    prj.cells = [ProjectCell(Rect(i, 0, 10, 10), Path(f"/{i}.jpg"), 0.0) for i in range(3)]
+    assert prj.restack(0, True) == 2 and [c.path.name for c in prj.cells] == ["1.jpg", "2.jpg", "0.jpg"]
+    assert prj.restack(2, False) == 0 and prj.cells[0].path.name == "0.jpg"

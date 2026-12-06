@@ -100,6 +100,8 @@ class Calendar:
     current: int = 0
     root: Path | None = None
     check_duplicates: bool = True
+    shared: list[Path] = field(default_factory=list)  # pool offered on every page
+    shared_folder: Path | None = None  # watched folder of the shared pool
 
     def __post_init__(self) -> None:
         if not self.pages:
@@ -127,6 +129,42 @@ class Calendar:
         """Make every page use the format, style and export settings of ``source``."""
         for p in self.pages:
             p.profile, p.style, p.thresholds, p.quality = source.profile, source.style, source.thresholds, source.quality
+
+    # ------------------------------------------------------------ shared pool
+    def add_shared(self, paths: list[Path], infos: dict[Path, PhotoInfo]) -> list[Path]:
+        """Offer photos on every page (in the pools, not in the collages)."""
+        known = set(self.shared)
+        new = [Path(p) for p in paths if Path(p) not in known]
+        self.shared.extend(new)
+        self.sync_shared(infos)
+        return new
+
+    def remove_shared(self, paths: list[Path]) -> None:
+        """Take photos out of the shared pool. Pages that use them keep them."""
+        gone = set(paths)
+        self.shared = [p for p in self.shared if p not in gone]
+        for page in self.pages:
+            unused = [p for p in page.photos if p in gone and p in page.excluded]
+            if unused:
+                page.remove_photos(unused)
+
+    def sync_shared(self, infos: dict[Path, PhotoInfo]) -> None:
+        """Make sure every page's pool offers the shared photos."""
+        if not self.shared:
+            return
+        for page in self.pages:
+            have = set(page.photos)
+            missing = [p for p in self.shared if p not in have]
+            if missing:
+                page.add_photos(missing, infos, use=False)
+
+    def used_on(self) -> dict[Path, list[int]]:
+        """For every photo used in a collage: the pages it appears on."""
+        out: dict[Path, list[int]] = {}
+        for i, page in enumerate(self.pages):
+            for c in page.cells:
+                out.setdefault(c.path, []).append(i)
+        return out
 
     def all_photos(self) -> list[Path]:
         seen, out = set(), []
@@ -166,11 +204,25 @@ class Calendar:
 
     # ------------------------------------------------------------ (de)serialisation
     def to_dict(self, base: Path | None = None) -> dict:
+        def rel(p: Path) -> str:
+            if base is None:
+                return str(p)
+            try:
+                return os.path.relpath(p, base)
+            except ValueError:
+                return str(p)
+
+        shared = set(self.shared)
         pages = []
         for p in self.pages:
             d = p.to_dict(base)
             for k in SHARED_KEYS + ("version",):
                 d.pop(k, None)
+            # unused shared photos are implied by the shared pool
+            implied = {rel(x) for x in p.photos if x in shared and x in p.excluded}
+            if implied:
+                d["photos"] = [x for x in d["photos"] if x not in implied]
+                d["excluded"] = [x for x in d["excluded"] if x not in implied]
             pages.append(d)
         first = self.pages[0].to_dict(base)
         root = None
@@ -184,6 +236,8 @@ class Calendar:
             "current": self.current,
             "root": root,
             "check_duplicates": self.check_duplicates,
+            "shared": [rel(p) for p in self.shared],
+            "shared_folder": rel(self.shared_folder) if self.shared_folder else None,
         }
 
     @classmethod
@@ -191,12 +245,22 @@ class Calendar:
         shared = {k: d[k] for k in SHARED_KEYS if k in d}
         pages = [Project.from_dict({**pd, **shared}, base) for pd in d.get("pages", [])]
         pages = (pages + [Project() for _ in range(PAGE_COUNT)])[:PAGE_COUNT]
-        root = d.get("root")
-        if root is not None:
-            root = Path(root)
-            if not root.is_absolute() and base is not None:
-                root = Path(os.path.normpath(base / root))
-        cal = cls(pages, int(d.get("current", 0)) % PAGE_COUNT, root, bool(d.get("check_duplicates", True)))
+        def ab(s):
+            if s is None:
+                return None
+            p = Path(s)
+            if not p.is_absolute() and base is not None:
+                p = Path(os.path.normpath(base / p))
+            return p
+
+        cal = cls(pages, int(d.get("current", 0)) % PAGE_COUNT, ab(d.get("root")), bool(d.get("check_duplicates", True)),
+                  [ab(s) for s in d.get("shared", [])], ab(d.get("shared_folder")))
+        # restore the implied shared photos (sorted by name until real metadata is read)
+        for page in cal.pages:
+            have = set(page.photos)
+            missing = [p for p in cal.shared if p not in have]
+            page.photos.extend(missing)
+            page.excluded.update(missing)
         return cal
 
     def save(self, path: Path) -> None:
@@ -214,6 +278,7 @@ class Calendar:
         found: dict[Path, Path] = {}
         for p in self.pages:
             found.update(p.relink(folder))
+        self.shared = [found.get(p, p) for p in self.shared]
         return found
 
 
@@ -249,7 +314,8 @@ def build_calendar(
     """Create a calendar from a folder.
 
     ``by="folders"``: one subfolder per page (``00_Deckblatt``, ``01_Januar`` …);
-    each page watches its folder. ``by="date"``: all photos below ``root`` are
+    each page watches its folder. ``by="shared"``: all photos of the folder are
+    offered in the pool of every page (pick per page). ``by="date"``: all photos below ``root`` are
     sorted into the months they were taken; photos without a date go into the
     cover's pool. With ``use`` the photos go straight into the collages,
     otherwise only into the pools.
@@ -269,6 +335,12 @@ def build_calendar(
             prj = cal.pages[page]
             prj.watch_folder = folder
             prj.add_photos([f for f in files if f in got], infos, use=use)
+    elif by == "shared":
+        top = scan_folder(root)
+        files = top or scan_folder(root, recursive=True)
+        infos, failed = read_infos(files)
+        cal.shared_folder = root if top else None
+        cal.add_shared([f for f in files if f in infos], infos)
     elif by == "date":
         files = scan_folder(root, recursive=True)
         infos, failed = read_infos(files)
@@ -279,7 +351,8 @@ def build_calendar(
             cal.pages[0].add_photos(unassigned, infos, use=False)
     else:
         raise ValueError(f"unbekannte Zuordnung: {by}")
-    found = {i: len(p.photos) for i, p in enumerate(cal.pages) if p.photos}
+    found = {i: len(p.photos) for i, p in enumerate(cal.pages) if p.photos} if by != "shared" else (
+        {0: len(cal.shared)} if cal.shared else {})
     return CalendarImport(cal, infos, failed, unassigned, found)
 
 

@@ -234,12 +234,16 @@ class NewCalendarDialog(QDialog):
 
         self.by_folders = QRadioButton("Ein Unterordner pro Seite (00_Deckblatt, 01_Januar, Februar …)")
         self.by_date = QRadioButton("Nach Aufnahmedatum (alle Fotos im Ordner und darunter)")
+        self.by_shared = QRadioButton("Gemeinsamer Fotopool (alle Fotos auf jeder Seite zur Auswahl)")
         self.by_folders.setChecked(True)
         group = QButtonGroup(self)
         group.addButton(self.by_folders)
         group.addButton(self.by_date)
+        group.addButton(self.by_shared)
         lay.addWidget(self.by_folders)
         lay.addWidget(self.by_date)
+        lay.addWidget(self.by_shared)
+        self._auto_shared = True  # pick the shared pool when the folder has no month folders
         yrow = QHBoxLayout()
         yrow.addSpacing(24)
         yrow.addWidget(QLabel("nur Fotos aus dem Jahr"))
@@ -263,14 +267,22 @@ class NewCalendarDialog(QDialog):
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
         lay.addWidget(bb)
-        self.folder.textChanged.connect(self._update)
+        self.folder.textChanged.connect(self._on_folder)
         self.by_folders.toggled.connect(self._update)
+        self.by_date.toggled.connect(self._update)
+        group.buttonClicked.connect(lambda _b: setattr(self, "_auto_shared", False))
         self._update()
 
     def _browse(self, start: str) -> None:
         folder = QFileDialog.getExistingDirectory(self, "Hauptordner des Kalenders", self.folder.text() or start)
         if folder:
             self.folder.setText(folder)
+
+    def _on_folder(self, *_):
+        path = self.root()
+        if self._auto_shared and path is not None and path.is_dir():
+            (self.by_folders if assign_folders(path) else self.by_shared).setChecked(True)
+        self._update()
 
     def _update(self, *_):
         self.year.setEnabled(self.by_date.isChecked())
@@ -289,12 +301,17 @@ class NewCalendarDialog(QDialog):
             else:
                 self.preview.setText("Keine passenden Unterordner gefunden. Benenne sie z. B. "
                                      "„00_Deckblatt“, „01_Januar“ … oder wähle „Nach Aufnahmedatum“.")
-        else:
+        elif self.by_date.isChecked():
             self.preview.setText("Fotos ohne Aufnahmedatum landen im Fotopool des Deckblatts.")
+        else:
+            self.preview.setText("Alle Fotos des Ordners stehen auf jeder Seite im Fotopool; du ziehst pro Seite "
+                                 "die passenden in die Collage. Schon verwendete Fotos sind markiert.")
 
     def root(self) -> Path | None:
         text = self.folder.text().strip()
         return Path(text).expanduser() if text else None
 
     def mode(self) -> str:
+        if self.by_shared.isChecked():
+            return "shared"
         return "folders" if self.by_folders.isChecked() else "date"
