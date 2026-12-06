@@ -713,7 +713,7 @@ def test_calendar_shared_pool_roundtrip(photo_dir, tmp_path):
     files = scan_folder(photo_dir)
     infos, _ = read_infos(files)
     cal = Calendar.from_template(Project())
-    cal.shared_folder = photo_dir
+    cal.shared_folders = [photo_dir]
     cal.add_shared(files, infos)
     assert all(len(p.photos) == 5 and p.excluded == set(files) for p in cal.pages)
     # use one photo on March; the others stay offered everywhere
@@ -727,7 +727,7 @@ def test_calendar_shared_pool_roundtrip(photo_dir, tmp_path):
     assert len(d["shared"]) == 5 and d["pages"][1]["photos"] == []  # implied by the shared pool
     assert len(d["pages"][3]["photos"]) == 1
     back = Calendar.from_dict(d, base=tmp_path)
-    assert back.shared == files and back.shared_folder == photo_dir
+    assert back.shared == files and back.shared_folders == [photo_dir]
     assert all(set(p.photos) == set(files) for p in back.pages)
     assert back.pages[3].active_photos() == [files[0]] and back.pages[1].active_photos() == []
 
@@ -737,7 +737,7 @@ def test_calendar_shared_pool_roundtrip(photo_dir, tmp_path):
     assert files[1] not in back.pages[3].photos
 
     imp = build_calendar(photo_dir, "shared", Project())
-    assert imp.calendar.shared_folder == photo_dir and len(imp.calendar.shared) == 5
+    assert imp.calendar.shared_folders == [photo_dir] and len(imp.calendar.shared) == 5
     assert all(len(p.photos) == 5 and not p.active_photos() for p in imp.calendar.pages)
     assert imp.found == {0: 5}
 

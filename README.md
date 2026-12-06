@@ -56,6 +56,11 @@ git -C ~/collagen pull
 4. Ungeeignete Fotos nimmst du mit dem **×** (erscheint beim Überfahren eines Fotos) wieder heraus.
    Sie bleiben im Fotopool.
 5. Kommen später Fotos in den Ordner dazu, erscheinen sie automatisch im Fotopool.
+6. **Fotos aus mehreren Ordnern mischen:** **Datei → Weiteren Ordner hinzufügen …**
+   (Strg+Umschalt+I) oder einen weiteren Ordner ins Fenster ziehen. Die Fotos kommen zusätzlich
+   in den Fotopool, die Collage bleibt unverändert. Öffnest du mit „Ordner öffnen“ einen Ordner,
+   obwohl schon Fotos da sind, fragt Collagen: **Hinzufügen** oder **Neu beginnen**.
+   Alle Ordner werden beobachtet und im Projekt gespeichert.
 
 Ohne Kopieren: Fotos in gThumb markieren → Rechtsklick → **Öffnen mit → Collagen**
 (nach `install-desktop.sh`). So übergebene Fotos kommen direkt in die Collage.
@@ -84,6 +89,8 @@ auf einer anderen Seite verwendet werden, tragen im Fotopool ein blaues Kalender
 
 Ohne Ordner entsteht ein leerer Kalender. **Datei → Ordner öffnen …** fragt dann, ob der Ordner
 **für alle Seiten** (gemeinsamer Fotopool) oder **nur für die gezeigte Seite** gelten soll.
+Hat die Seite schon Fotos, wird der Ordner auf Wunsch **hinzugefügt** – platzierte Fotos bleiben.
+Mehrere gemeinsame Ordner ergänzen sich.
 
 - **Seitenleiste** über der Collage: Seite anklicken oder Strg+Bild auf / Strg+Bild ab.
   Punkt = Ampel der Seite, ⚠ = Foto kommt auf mehreren Seiten vor.

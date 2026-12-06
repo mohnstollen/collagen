@@ -101,7 +101,7 @@ class Calendar:
     root: Path | None = None
     check_duplicates: bool = True
     shared: list[Path] = field(default_factory=list)  # pool offered on every page
-    shared_folder: Path | None = None  # watched folder of the shared pool
+    shared_folders: list[Path] = field(default_factory=list)  # watched folders of the shared pool
 
     def __post_init__(self) -> None:
         if not self.pages:
@@ -237,7 +237,7 @@ class Calendar:
             "root": root,
             "check_duplicates": self.check_duplicates,
             "shared": [rel(p) for p in self.shared],
-            "shared_folder": rel(self.shared_folder) if self.shared_folder else None,
+            "shared_folders": [rel(f) for f in self.shared_folders],
         }
 
     @classmethod
@@ -254,7 +254,8 @@ class Calendar:
             return p
 
         cal = cls(pages, int(d.get("current", 0)) % PAGE_COUNT, ab(d.get("root")), bool(d.get("check_duplicates", True)),
-                  [ab(s) for s in d.get("shared", [])], ab(d.get("shared_folder")))
+                  [ab(s) for s in d.get("shared", [])],
+                  [ab(s) for s in d.get("shared_folders", [d["shared_folder"]] if d.get("shared_folder") else [])])
         # restore the implied shared photos (sorted by name until real metadata is read)
         for page in cal.pages:
             have = set(page.photos)
@@ -339,7 +340,7 @@ def build_calendar(
         top = scan_folder(root)
         files = top or scan_folder(root, recursive=True)
         infos, failed = read_infos(files)
-        cal.shared_folder = root if top else None
+        cal.shared_folders = [root] if top else []
         cal.add_shared([f for f in files if f in infos], infos)
     elif by == "date":
         files = scan_folder(root, recursive=True)

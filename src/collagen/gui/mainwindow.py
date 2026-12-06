@@ -482,6 +482,7 @@ class MainWindow(QMainWindow):
         act(m, "Neues Projekt", self.new_project, QKeySequence.StandardKey.New)
         act(m, "Neuer Kalender …", self.new_calendar, "Ctrl+Shift+N")
         act(m, "Ordner öffnen …", self.open_folder_dialog, "Ctrl+O")
+        act(m, "Weiteren Ordner hinzufügen …", self.add_folder_dialog, "Ctrl+Shift+I")
         act(m, "Fotos hinzufügen …", self.add_photos_dialog, "Ctrl+I")
         m.addSeparator()
         act(m, "Projekt öffnen …", self.open_project_dialog, "Ctrl+Shift+O")
@@ -966,8 +967,9 @@ class MainWindow(QMainWindow):
         def fn():
             if replace:
                 self.project.remove_photos(list(self.project.photos))
+                self.project.watch_folder, self.project.more_folders = None, []
             if as_folder is not None:
-                self.project.watch_folder = as_folder
+                self.project.add_folder(as_folder)
             self.project.add_photos(good, self.infos, self._scores(), use=use)
             if use:
                 self.project.excluded.difference_update(good)
@@ -994,26 +996,78 @@ class MainWindow(QMainWindow):
             elif scope == "page":
                 self.assign_folder(folder)
             return
-        if self.project.photos and not self._maybe_save():
-            return
+        if self.project.photos:
+            choice = self._ask_add_or_replace(folder, "die Collage")
+            if choice == "add":
+                self.add_folder(folder)
+                return
+            if choice != "replace" or not self._maybe_save():
+                return
         self._new_project_state()
         self.settings.setValue("lastDir", str(folder))
         self._import([folder], as_folder=folder)
         self.undo.clear()
 
+    def add_folder(self, folder: Path) -> None:
+        """Put the photos of another folder into the pool; the collage stays as it is."""
+        if folder in self.project.folders():
+            self.statusBar().showMessage(f"„{folder.name}“ ist schon im Fotopool.", 6000)
+            return
+        self.settings.setValue("lastDir", str(folder))
+        self._import([folder], as_folder=folder)
+
+    def add_folder_dialog(self) -> None:
+        folder = QFileDialog.getExistingDirectory(self, "Weiteren Ordner hinzufügen", self._last_dir())
+        if not folder:
+            return
+        folder = Path(folder)
+        if self.calendar is not None:
+            scope = self._ask_folder_scope(folder)
+            if scope == "all":
+                self.share_folder(folder)
+            elif scope == "page":
+                self.add_folder(folder)
+        else:
+            self.add_folder(folder)
+
     def assign_folder(self, folder: Path) -> None:
-        """Calendar: use ``folder`` for the current page (its photos go into the pool)."""
+        """Calendar: a folder for the current page (its photos go into the pool)."""
         name = PAGE_NAMES[self.calendar.current]
         if self.project.photos:
-            r = QMessageBox.question(
-                self, "Ordner für " + name,
-                f"Die Seite „{name}“ hat schon {len(self.project.photos)} Fotos.\n"
-                f"Durch die Fotos aus „{folder.name}“ ersetzen?",
-            )
-            if r != QMessageBox.StandardButton.Yes:
-                return
+            choice = self._ask_add_or_replace(folder, f"die Seite „{name}“")
+            if choice == "add":
+                self.add_folder(folder)
+            elif choice == "replace":
+                self.settings.setValue("lastDir", str(folder))
+                self._import([folder], as_folder=folder, replace=True)
+            return
         self.settings.setValue("lastDir", str(folder))
-        self._import([folder], as_folder=folder, replace=True)
+        self._import([folder], as_folder=folder)
+
+    def _ask_add_or_replace(self, folder: Path, what: str) -> str | None:
+        """The pool already has photos: add the folder (``"add"``) or start anew (``"replace"``)?"""
+        prj = self.project
+        used = len(prj.cells)
+        box = QMessageBox(self)
+        box.setWindowTitle("Ordner öffnen")
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setText(f"Fotos aus „{folder.name}“ zusätzlich verwenden?")
+        box.setInformativeText(
+            f"Im Fotopool sind schon {len(prj.photos)} Fotos, {used} davon in der Collage.\n\n"
+            f"Hinzufügen: Die neuen Fotos kommen in den Fotopool, {what} bleibt wie sie ist – "
+            "so kannst du Fotos aus mehreren Ordnern mischen.\n"
+            "Neu beginnen: nur noch die Fotos aus dem neuen Ordner, die Collage startet leer."
+        )
+        add = box.addButton("Hinzufügen", QMessageBox.ButtonRole.AcceptRole)
+        new = box.addButton("Neu beginnen", QMessageBox.ButtonRole.DestructiveRole)
+        box.addButton("Abbrechen", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(add)
+        box.exec()
+        if box.clickedButton() is add:
+            return "add"
+        if box.clickedButton() is new:
+            return "replace"
+        return None
 
     def _ask_folder_scope(self, folder: Path) -> str | None:
         """Calendar: should a folder serve all pages (``"all"``) or only this one (``"page"``)?"""
@@ -1053,18 +1107,13 @@ class MainWindow(QMainWindow):
             self.unsetCursor()
         self.infos.update(infos)
         good = [f for f in files if f in self.infos]
-        keep = set(good)
-        old = [p for p in cal.shared if p not in keep] if cal.shared_folder != folder else []
-        had_cells = bool(self.project.cells)
-
-        def fn():
-            if old:  # a different shared folder replaces the previous one (used photos stay)
-                cal.remove_shared(old)
-            cal.shared_folder = folder
+        def fn():  # in addition to earlier shared folders; nothing on the pages changes
+            if folder not in cal.shared_folders:
+                cal.shared_folders.append(folder)
             cal.add_shared(good, self.infos)
             self.project.resort(self.infos, self._scores())
 
-        self.change("Ordner für alle Seiten", fn, relayout=had_cells and bool(old))
+        self.change("Ordner für alle Seiten", fn)
         for p in good:
             self.proxies.request(p)
         self.analyze(good)
@@ -1092,8 +1141,17 @@ class MainWindow(QMainWindow):
     def _on_files_dropped(self, paths: list[Path], cell: int, replace: bool = False) -> None:
         """Files from the file manager. A folder dropped into an empty project is
         opened (pool only); files dropped onto the collage are used in it."""
-        if len(paths) == 1 and paths[0].is_dir() and not self.project.photos:
-            self.open_folder(paths[0])
+        if len(paths) == 1 and paths[0].is_dir():
+            if not self.project.photos:
+                self.open_folder(paths[0])
+            elif self.calendar is not None:
+                scope = self._ask_folder_scope(paths[0])
+                if scope == "all":
+                    self.share_folder(paths[0])
+                elif scope == "page":
+                    self.add_folder(paths[0])
+            else:  # a further folder: into the pool, the collage stays
+                self.add_folder(paths[0])
             return
         if replace and cell >= 0 and len(paths) == 1 and paths[0].is_file():
             path = paths[0]
@@ -1571,9 +1629,9 @@ class MainWindow(QMainWindow):
     # ================================================================ folder watching
     def _watch_current(self) -> None:
         """Watch the folder of the current page and, in a calendar, the shared folder."""
-        folders = [self.project.watch_folder]
+        folders = list(self.project.folders())
         if self.calendar is not None:
-            folders.append(self.calendar.shared_folder)
+            folders += self.calendar.shared_folders
         dirs = self._watcher.directories()
         if dirs:
             self._watcher.removePaths(dirs)
@@ -1585,10 +1643,14 @@ class MainWindow(QMainWindow):
         self._check_page_folder()
 
     def _check_shared_folder(self) -> None:
-        """Calendar: new photos in the shared folder go into every page's pool."""
+        if self.calendar is not None:
+            for folder in list(self.calendar.shared_folders):
+                self._check_one_shared_folder(folder)
+
+    def _check_one_shared_folder(self, folder: Path) -> None:
+        """Calendar: new photos in a shared folder go into every page's pool."""
         cal = self.calendar
-        folder = cal.shared_folder if cal is not None else None
-        if folder is None or not folder.is_dir():
+        if not folder.is_dir():
             return
         current = set(scan_folder(folder))
         known = {p for p in cal.shared if p.parent == folder}
@@ -1620,9 +1682,12 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"Ordner „{folder.name}“: {', '.join(parts)}.", 10000)
 
     def _check_page_folder(self) -> None:
-        """New photos in the watched folder go into the pool; deleted ones disappear."""
-        folder = self.project.watch_folder
-        if folder is None or not folder.is_dir():
+        for folder in self.project.folders():
+            self._check_one_page_folder(folder)
+
+    def _check_one_page_folder(self, folder: Path) -> None:
+        """New photos in a watched folder go into the pool; deleted ones disappear."""
+        if not folder.is_dir():
             return
         current = set(scan_folder(folder))
         known = {p for p in self.project.photos if p.parent == folder}

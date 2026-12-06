@@ -48,9 +48,21 @@ class Project:
     variant: int = 0
     order: str = "date"
     keep_order: bool = False
-    watch_folder: Path | None = None
+    watch_folder: Path | None = None  # first folder (names the export)
+    more_folders: list[Path] = field(default_factory=list)  # further folders in the pool
     thresholds: Thresholds = field(default_factory=Thresholds)
     quality: int = 95
+
+    # ------------------------------------------------------------ folders
+    def folders(self) -> list[Path]:
+        """All folders whose photos are in the pool (and are watched)."""
+        return ([self.watch_folder] if self.watch_folder else []) + [f for f in self.more_folders if f != self.watch_folder]
+
+    def add_folder(self, folder: Path) -> None:
+        if self.watch_folder is None:
+            self.watch_folder = folder
+        elif folder != self.watch_folder and folder not in self.more_folders:
+            self.more_folders.append(folder)
 
     # ------------------------------------------------------------ photos
     def active_photos(self) -> list[Path]:
@@ -323,6 +335,7 @@ class Project:
                 "layout_key": self.layout_key,
             },
             "watch_folder": rel(self.watch_folder) if self.watch_folder else None,
+            "more_folders": [rel(f) for f in self.more_folders],
             "thresholds": {"green": self.thresholds.green, "yellow": self.thresholds.yellow},
             "export": {"quality": self.quality},
         }
@@ -364,6 +377,7 @@ class Project:
             columns=int(lay.get("columns", 0)),
             layout_key=lay.get("layout_key"),
             watch_folder=ab(d["watch_folder"]) if d.get("watch_folder") else None,
+            more_folders=[ab(f) for f in d.get("more_folders", [])],
             thresholds=Thresholds(float(th.get("green", 200)), float(th.get("yellow", 120))),
             quality=int(d.get("export", {}).get("quality", 95)),
         )

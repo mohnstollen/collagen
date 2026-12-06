@@ -328,10 +328,10 @@ def test_calendar_folder_for_empty_page_save_and_export(app, win, calendar_dir, 
     wait(app, layout_ready(w))
     assert len(cal.pages[5].cells) == 5
 
-    # replacing the folder of a page with photos asks first
-    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.No)
+    # a page with photos asks first: cancel keeps everything
+    monkeypatch.setattr(w, "_ask_add_or_replace", lambda folder, what: None)
     w.open_folder(calendar_dir / "01_Januar")
-    assert cal.pages[5].watch_folder == photo_dir
+    assert cal.pages[5].watch_folder == photo_dir and len(cal.pages[5].photos) == 5
 
     path = tmp_path / "kalender.collagen"
     w.project_path = path
@@ -566,7 +566,7 @@ def test_calendar_shared_folder_on_all_pages(app, win, calendar_dir, photo_dir, 
     cal = open_calendar(app, w, calendar_dir, use=False)
     monkeypatch.setattr(w, "_ask_folder_scope", lambda folder: "all")
     w.open_folder(photo_dir)
-    assert cal.shared_folder == photo_dir and len(cal.shared) == 5
+    assert cal.shared_folders == [photo_dir] and len(cal.shared) == 5
     for i in (0, 4, 7):
         assert set(cal.shared) <= set(cal.pages[i].photos)
     shared = cal.shared[0]
@@ -710,3 +710,62 @@ def test_new_calendar_dialog_picks_shared_pool(app, win, photo_dir):
     dlg = NewCalendarDialog(str(photo_dir.parent))
     dlg.folder.setText(str(photo_dir))  # no month folders -> shared pool
     assert dlg.by_shared.isChecked() and dlg.mode() == "shared" and "jeder Seite" in dlg.preview.text()
+
+
+def test_add_second_folder_keeps_collage(app, win, photo_dir, calendar_dir, monkeypatch):
+    w = win
+    open_and_fill(app, w, photo_dir)
+    cells = [(c.path, c.rect.to_list()) for c in w.project.cells]
+    second = calendar_dir / "01_Januar"
+    # opening another folder asks; "Hinzufügen" keeps the collage and mixes the folders
+    monkeypatch.setattr(w, "_ask_add_or_replace", lambda folder, what: "add")
+    w.open_folder(second)
+    assert [(c.path, c.rect.to_list()) for c in w.project.cells] == cells
+    assert len(w.project.photos) == 5 + 4 and w.project.folders() == [photo_dir, second]
+    assert w.pool.count() == 9 and len(w._watcher.directories()) == 2
+    # photos from both folders in one collage
+    jan = [p for p in w.project.photos if p.parent == second]
+    w.add_to_collage(jan[:2])
+    wait(app, layout_ready(w))
+    assert {c.path.parent for c in w.project.cells} == {photo_dir, second}
+    # both folders are watched: a new photo in the second one appears in the pool
+    from conftest import make_photo
+
+    make_photo(second / "neu.jpg", (1600, 1200), (10, 200, 10))
+    w._check_folder()
+    assert second / "neu.jpg" in w.project.photos
+    # saved and reopened, both folders stay
+    from collagen.core.project import Project
+
+    back = Project.from_dict(w.project.to_dict(photo_dir.parent), base=photo_dir.parent)
+    assert back.folders() == [photo_dir, second]
+    # dropping a third folder onto the window also only fills the pool
+    third = calendar_dir / "Februar"
+    n_cells = len(w.project.cells)
+    w._on_files_dropped([third], -1)
+    assert len(w.project.cells) == n_cells and third in w.project.folders()
+    # "Neu beginnen" starts a fresh collage with the new folder only
+    monkeypatch.setattr(w, "_ask_add_or_replace", lambda folder, what: "replace")
+    from PySide6.QtWidgets import QMessageBox
+
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Discard)
+    w.open_folder(second)
+    assert not w.project.cells and w.project.folders() == [second]
+
+
+def test_calendar_page_add_folder_and_second_shared_folder(app, win, calendar_dir, photo_dir, monkeypatch):
+    w = win
+    cal = open_calendar(app, w, calendar_dir)
+    cells = [c.path for c in cal.pages[1].cells]
+    w.show_page(1)
+    monkeypatch.setattr(w, "_ask_folder_scope", lambda folder: "page")
+    monkeypatch.setattr(w, "_ask_add_or_replace", lambda folder, what: "add")
+    w.open_folder(photo_dir)
+    assert [c.path for c in w.project.cells] == cells and len(w.project.photos) == 4 + 5
+    # shared folders add up instead of replacing each other
+    monkeypatch.setattr(w, "_ask_folder_scope", lambda folder: "all")
+    w.open_folder(calendar_dir / "Februar")
+    w.open_folder(calendar_dir / "03 März")
+    assert cal.shared_folders == [calendar_dir / "Februar", calendar_dir / "03 März"]
+    assert len(cal.shared) == 4 + 3 and set(cal.shared) <= set(cal.pages[7].photos)
+    assert [c.path for c in w.project.cells] == cells
