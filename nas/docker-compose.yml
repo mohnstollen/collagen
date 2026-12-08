@@ -10,6 +10,8 @@ services:
       context: ..
       dockerfile: nas/Dockerfile
     image: collagen-archiv:latest
+    # bei jedem Bereitstellen neu bauen, sonst läuft nach einem Update die alte Version weiter
+    pull_policy: build
     container_name: collagen-archiv
     restart: unless-stopped
     # weitere Jahre einfach anhängen: "/fotos", "2025", "2026"

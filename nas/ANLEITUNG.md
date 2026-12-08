@@ -95,7 +95,7 @@ Danach `sudo systemctl daemon-reload`. Die Freigabe wird beim ersten Zugriff aut
 
 ## Aktualisieren
 
-Neue Collagen-Version nach `docker/collagen` kopieren (vorhandene Dateien ersetzen) und in UGOS unter **Docker → Projekt → collagen-archiv** neu erstellen bzw. neu bauen. Wenn sich die Analyse selbst geändert hat, analysiert der Container beim nächsten Lauf alles neu. Das kostet wieder etwa die Zeit des ersten Laufs.
+Neue Collagen-Version nach `docker/collagen` kopieren (vorhandene Dateien ersetzen) und in UGOS unter **Docker → Projekt → collagen-archiv** auf **Neu bereitstellen** klicken. Die Zeile `pull_policy: build` in der Compose-Datei sorgt dafür, dass dabei neu gebaut wird. Ob die neue Version läuft, zeigt die erste Zeile im Protokoll des Containers („Analyse startet: … mit KI-Bewertung“). Wenn sich die Analyse selbst geändert hat, analysiert der Container beim nächsten Lauf alles neu. Das kostet wieder etwa die Zeit des ersten Laufs.
 
 Kam die KI-Bewertung mit dem Update neu dazu, bewertet der Container die schon analysierten Fotos nur nach. Dafür nimmt er die fertigen Vorschaubilder, die Originale werden nicht noch einmal gelesen. Im Protokoll steht dann zum Beispiel „25094 bekommen die KI-Bewertung“.
 
