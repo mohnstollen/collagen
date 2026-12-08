@@ -882,14 +882,21 @@ class Archive:
     def embeddings(self, folders: list[str]) -> dict[str, np.ndarray]:
         """{rel: CLIP embedding} of the photos in ``folders`` (for the search).
         Empty if the NAS publishes none (older version) or has not rated them yet."""
+        return self._embeddings("f.folder", folders)
+
+    def embeddings_of(self, rels: list[str]) -> dict[str, np.ndarray]:
+        """{rel: CLIP embedding} of single photos (examples for "find similar")."""
+        return self._embeddings("f.rel", rels)
+
+    def _embeddings(self, column: str, keys: list[str]) -> dict[str, np.ndarray]:
         from .ai import AI_VERSION, from_blob
 
         out = {}
-        for i in range(0, len(folders), 200):
-            part = folders[i:i + 200]
+        for i in range(0, len(keys), 200):
+            part = keys[i:i + 200]
             rows = self._query(
                 "SELECT f.rel, a.emb FROM files f JOIN ai a ON a.id = f.id "
-                f"WHERE a.version = ? AND a.emb IS NOT NULL AND f.folder IN ({','.join('?' * len(part))})",
+                f"WHERE a.version = ? AND a.emb IS NOT NULL AND {column} IN ({','.join('?' * len(part))})",
                 (AI_VERSION, *part))
             for rel, blob in rows:
                 e = from_blob(blob)

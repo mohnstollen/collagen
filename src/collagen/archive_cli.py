@@ -3,7 +3,8 @@
     collagen archiv analysieren /fotos 2026 --wiederholen 6h
     collagen archiv status /fotos
     collagen archiv beste /fotos "2026/26-01-11 SchneeHerzoBase" -n 10
-    collagen archiv suchen /fotos "Trabi" --ordner 2026/26-07
+    collagen archiv suchen /fotos "Trabant Auto" --ordner 2026/26-07
+    collagen archiv suchen /fotos --wie "2026/26-05-01 Treffen/IMG_1234.jpg"
 """
 
 from __future__ import annotations
@@ -54,7 +55,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     q = sub.add_parser("suchen", help="Fotos nach Bildinhalt suchen (lädt einmalig ein Sprachmodell)")
     q.add_argument("wurzel", type=Path)
-    q.add_argument("text", help="was auf den Fotos zu sehen ist, z. B. \"Trabi\" oder \"Kuchen auf dem Tisch\"")
+    q.add_argument("text", nargs="?", default="",
+                   help="was auf den Fotos zu sehen ist, z. B. \"Trabant Auto\" oder \"Kuchen auf dem Tisch\"")
+    q.add_argument("--wie", action="append", default=[], metavar="FOTO",
+                   help="ähnliche Fotos wie dieses suchen (Pfad relativ zur Wurzel; mehrfach möglich)")
     q.add_argument("--ordner", default="", help="nur Ordner, die so beginnen, z. B. 2026 oder 2026/26-07")
     q.add_argument("--treffer", choices=["weit", "normal", "eng"], default="normal")
     q.add_argument("-n", type=int, default=20)
@@ -153,14 +157,25 @@ def find(args) -> int:
     from .core import search
     from .core.archive import open_archive
 
-    missing = search.missing_packages()
-    if missing:
-        print(f"Für die Suche fehlen Python-Pakete: {', '.join(missing)}", file=sys.stderr)
+    if not args.text.strip() and not args.wie:
+        print("Suchtext oder --wie FOTO angeben.", file=sys.stderr)
         return 2
-    if not search.model_ready():
-        print(f"Lade einmalig das Suchmodell ({search.DOWNLOAD_SIZE / 1e6:.0f} MB) …", file=sys.stderr)
-        search.download()
+    if args.text.strip():
+        missing = search.missing_packages()
+        if missing:
+            print(f"Für die Suche fehlen Python-Pakete: {', '.join(missing)}", file=sys.stderr)
+            return 2
+        if not search.model_ready():
+            print(f"Lade einmalig das Suchmodell ({search.DOWNLOAD_SIZE / 1e6:.0f} MB) …", file=sys.stderr)
+            search.download()
     a = open_archive(args.wurzel.resolve())
+    examples = [w.strip("/") for w in args.wie]
+    example = None
+    if examples:
+        example = search.example_vector(list(a.embeddings_of(examples).values()))
+        if example is None:
+            print("Für die Beispielfotos gibt es keine KI-Daten.", file=sys.stderr)
+            return 1
     prefix = args.ordner.strip("/")
     folders = [f.folder for f in a.folders() if f.folder.startswith(prefix)]
     emb = a.embeddings(folders)
@@ -168,11 +183,11 @@ def find(args) -> int:
         print("Keine KI-Daten zum Durchsuchen (NAS-Programm aktualisieren oder KI-Bewertung abwarten).",
               file=sys.stderr)
         return 1
-    rel = search.relevance(search.get_encoder(), args.text, emb)
+    rel = search.relevance(search.get_encoder() if args.text.strip() else None, args.text, emb, example)
     ch = a.choose(a.entries_in(folders), args.n, show_hidden=True, relevance=rel,
-                  min_relevance=search.level_threshold(args.treffer))
+                  min_relevance=search.cutoff(rel, args.treffer, exclude=set(examples)))
     for e in ch.entries:
-        print(f"{rel[e.rel] * 1000:5.0f}  {e.rel}")
+        print(f"{rel[e.rel]:5.2f}  {e.rel}")
     print(f"{ch.matching} Treffer in {len(emb)} Fotos", file=sys.stderr)
     return 0 if ch.entries else 1
 

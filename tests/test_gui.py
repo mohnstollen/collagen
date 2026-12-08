@@ -990,7 +990,7 @@ def test_archive_browser_search(app, tmp_path, monkeypatch):
     assert rels[0] == "IMG_0.jpg" and "IMG_3.jpg" in rels  # the red and the reddish one
     assert "IMG_2.jpg" not in rels and "IMG_4.jpg" not in rels
     assert "Treffer zu „rote Blätter“" in b.summary.text()
-    assert "Suche „rote Blätter“: passt" in b.grid.item(0).toolTip()
+    assert "Passt zur Suche: sehr gut" in b.grid.item(0).toolTip()
     # stricter: the reddish one may drop out, never the red one
     b.strict.setCurrentIndex(b.strict.findData("eng"))
     assert b._entries and b._entries[0].rel.endswith("IMG_0.jpg")
@@ -1010,5 +1010,59 @@ def test_archive_browser_search(app, tmp_path, monkeypatch):
     b.search.setText("rot")
     b.search.returnPressed.emit()
     assert b.grid.count() == 0 and "Neu bereitstellen" in b.summary.text()
+    b.close()
+    arc.forget_archives()
+
+
+def test_archive_browser_find_similar(app, tmp_path, monkeypatch):
+    """'Ähnliche suchen': the selected photos are the examples, no language model
+    needed; the search stays when another scope is chosen."""
+    from conftest import make_photo
+    from test_archive import FakeRater
+
+    from collagen.core import ai, search
+    from collagen.core import archive as arc
+    from collagen.core.archive import ArchiveAnalyzer, open_archive
+    from collagen.gui.archiveui import ArchiveBrowser
+
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.setenv("COLLAGEN_MODELLE", str(tmp_path / "modelle"))
+    arc.forget_archives()
+    root = tmp_path / "Fotos"
+    colours = {"26-05-01 Treffen": [(200, 40, 40), (40, 200, 40), (40, 40, 200)],
+               "26-06-12 Ausflug": [(190, 50, 45), (30, 160, 60), (60, 60, 210)]}
+    for folder, cs in colours.items():
+        d = root / "2026" / folder
+        d.mkdir(parents=True)
+        for i, c in enumerate(cs):
+            make_photo(d / f"IMG_{i}.jpg", (1600, 1200), c, date=f"2026:0{folder[4]}:0{i + 1} 12:00:00")
+    monkeypatch.setattr(ai, "available", lambda: True)
+    monkeypatch.setattr(ai, "get_rater", lambda: FakeRater())
+    an = ArchiveAnalyzer(root, ["2026"], workers=2, log=lambda _m: None)
+    an.run()
+    an.close()
+    monkeypatch.setattr(search, "get_encoder", lambda: pytest.fail("no language model for examples"))
+    monkeypatch.setattr(search, "model_ready", lambda folder=None: False)
+
+    b = ArchiveBrowser(open_archive(root))
+    b.show()
+    wait(app, lambda: b.isVisible())
+    may = b.tree.findItems("Treffen", Qt.MatchFlag.MatchContains | Qt.MatchFlag.MatchRecursive)[0]
+    b.tree.setCurrentItem(may)
+    assert not b.similar_btn.isEnabled()
+    red = "2026/26-05-01 Treffen/IMG_0.jpg"
+    b._items[red].setSelected(True)
+    assert b.similar_btn.isEnabled()
+    b.similar_btn.click()
+    assert [e.rel for e in b._entries] == [red]  # only the red photo in this folder
+    assert b.example_label.isVisibleTo(b) and "IMG_0.jpg" in b.example_label.text()
+    assert "Treffer ähnlich wie IMG_0.jpg" in b.summary.text()
+    assert "Beispielfoto" in b.grid.item(0).toolTip()
+    # the whole year: the reddish photo of June is found as well
+    b.tree.setCurrentItem(b.tree.topLevelItem(0))
+    assert [e.rel for e in b._entries] == [red, "2026/26-06-12 Ausflug/IMG_0.jpg"]
+    # ending it shows the best photos again
+    b.example_clear.click()
+    assert not b.example_label.isVisibleTo(b) and len(b._entries) == 6
     b.close()
     arc.forget_archives()

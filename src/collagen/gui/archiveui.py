@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
     QSlider,
     QSpinBox,
     QSplitter,
+    QToolButton,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -116,9 +117,11 @@ class ArchiveBrowser(QDialog):
         self._entries: list[Entry] = []
         self._cache: dict[str, list[Entry]] = {}  # scope key -> entries (until the next reload)
         self._emb_cache: dict[str, dict] = {}  # scope key -> {rel: embedding}
-        self._rel_cache: dict[tuple[str, str], dict[str, float]] = {}  # (scope, text) -> {rel: relevance}
+        self._rel_cache: dict[tuple, dict[str, float]] = {}  # (scope, text, examples) -> {rel: relevance}
         self._relevance_now: dict[str, float] = {}
         self._searched = ""  # the search text in effect
+        self._examples: list[str] = []  # example photos of "find similar"
+        self._example_vec = None  # their mean embedding (kept when the scope changes)
         self._search_problem = ""
         self._download: _Download | None = None
         self._choice: Choice | None = None
@@ -167,6 +170,17 @@ class ArchiveBrowser(QDialog):
         self.title.setStyleSheet("font-weight: bold")
         rl.addWidget(self.title)
         bar = QHBoxLayout()  # free-text search in what the AI saw on the photos
+        self.example_label = QLabel()
+        self.example_label.setStyleSheet("font-weight: bold")
+        bar.addWidget(self.example_label)
+        self.example_clear = QToolButton()
+        self.example_clear.setText("✕")
+        self.example_clear.setAutoRaise(True)
+        self.example_clear.setToolTip("Nicht mehr nach ähnlichen Fotos suchen")
+        self.example_clear.clicked.connect(lambda: self.find_similar([]))
+        bar.addWidget(self.example_clear)
+        self.example_label.hide()
+        self.example_clear.hide()
         self.search = QLineEdit()
         self.search.setPlaceholderText("Im Bild suchen, z. B. Trabi, Kuchen, Sonnenuntergang am See …")
         self.search.setClearButtonEnabled(True)
@@ -184,12 +198,14 @@ class ArchiveBrowser(QDialog):
         bar.addWidget(self.search, 1)
         bar.addWidget(QLabel("Treffer"))
         self.strict = QComboBox()
-        for key, label, _t in search.LEVELS:
-            self.strict.addItem(label.split(" – ")[0], key)
-            self.strict.setItemData(self.strict.count() - 1, label, Qt.ItemDataRole.ToolTipRole)
+        for lv in search.LEVELS:
+            self.strict.addItem(lv.label.split(" – ")[0], lv.key)
+            self.strict.setItemData(self.strict.count() - 1, lv.label, Qt.ItemDataRole.ToolTipRole)
         self.strict.setCurrentIndex(self.strict.findData(search.DEFAULT_LEVEL))
-        self.strict.setToolTip("Wie sicher ein Foto passen muss")
-        self.strict.currentIndexChanged.connect(lambda _i: self._fill() if self._searched else None)
+        self.strict.setToolTip("Wie sicher ein Foto passen muss. Bei „Normal“ und „Eng“ muss ein Foto außerdem "
+                               "fast so gut passen wie die besten Treffer – sucht man „Mercedes“ zwischen lauter "
+                               "Autos, passt jedes Auto ein bisschen.")
+        self.strict.currentIndexChanged.connect(lambda _i: self._fill() if self._searching() else None)
         bar.addWidget(self.strict)
         self.search_dl = QPushButton(f"Suchmodell laden ({search.DOWNLOAD_SIZE / 1e6:.0f} MB)")
         self.search_dl.setToolTip("Einmalig: das mehrsprachige Sprachmodell für die Suche (Apache-2.0) "
@@ -256,12 +272,19 @@ class ArchiveBrowser(QDialog):
         self.grid.itemSelectionChanged.connect(self._update_buttons)
         rl.addWidget(self.grid, 1)
         hint = QLabel("Reihenfolge: beste und abwechslungsreichste zuerst, eigene Favoriten ganz vorne; bei einem "
-                      "Monat oder Jahr über alle Ordner verteilt; bei einer Suche die passendsten zuerst. Fotos auf "
-                      "den Fotopool oder die Collage ziehen – oder doppelklicken.")
+                      "Monat oder Jahr über alle Ordner verteilt; bei einer Suche die passendsten zuerst. „Ähnliche "
+                      "suchen“ (S) findet mehr Fotos wie die ausgewählten. Fotos auf den Fotopool oder die Collage "
+                      "ziehen – oder doppelklicken.")
         hint.setWordWrap(True)
         hint.setStyleSheet("color: palette(placeholder-text)")
         rl.addWidget(hint)
         btns = QHBoxLayout()
+        self.similar_btn = QPushButton("Ähnliche suchen")
+        self.similar_btn.setToolTip("Fotos suchen, auf denen etwas Ähnliches zu sehen ist wie auf den ausgewählten "
+                                    "(Taste S) – im gewählten Ordner, Monat oder Jahr; links ein anderes Jahr "
+                                    "wählen, um dort weiterzusuchen. Mehrere Beispielfotos treffen besser; ein "
+                                    "Suchtext dazu („Trabant“) hilft zusätzlich.")
+        self.similar_btn.clicked.connect(lambda: self.find_similar(self.grid.selected_rels()))
         self.fav_btn = QPushButton("★ Favorit")
         self.fav_btn.setToolTip("Favoriten stehen immer vorne (Taste F)")
         self.fav_btn.clicked.connect(lambda: self._mark(1))
@@ -274,7 +297,7 @@ class ArchiveBrowser(QDialog):
         self.add_all_btn.clicked.connect(lambda: self._add([e.rel for e in self._entries]))
         self.open_btn = QPushButton("Ganzen Ordner öffnen")
         self.open_btn.clicked.connect(self._open_folder)
-        for b in (self.fav_btn, self.hide_btn):
+        for b in (self.similar_btn, self.fav_btn, self.hide_btn):
             btns.addWidget(b)
         btns.addStretch(1)
         for b in (self.open_btn, self.add_all_btn, self.add_btn):
@@ -286,6 +309,7 @@ class ArchiveBrowser(QDialog):
         lay.addWidget(split, 1)
         QShortcut(QKeySequence("F"), self, lambda: self._mark(1))
         QShortcut(QKeySequence("H"), self, lambda: self._mark(-1))
+        QShortcut(QKeySequence("S"), self, lambda: self.find_similar(self.grid.selected_rels()))
         self._show_grade(self.grade.value())
         self.reload()
 
@@ -482,7 +506,7 @@ class ArchiveBrowser(QDialog):
             self._update_buttons()
             return
         relevance = self._relevance(key)
-        if self._searched and relevance is None:  # the search cannot run: say why instead of showing all
+        if self._searching() and relevance is None:  # the search cannot run: say why instead of showing all
             self._choice = None
             self._entries = []
             self.summary.setText(self._search_problem)
@@ -494,7 +518,8 @@ class ArchiveBrowser(QDialog):
             tag=self.tag.currentData() or "", faces=self.faces.currentData() or "",
             show_junk=self.show_junk.isChecked(),
             show_hidden=self.show_hidden.isChecked(), across=not key.startswith("f:"),
-            relevance=relevance, min_relevance=search.level_threshold(self.strict.currentData()))
+            relevance=relevance,
+            min_relevance=search.cutoff(relevance or {}, self.strict.currentData(), exclude=set(self._examples)))
         self._choice = ch
         self._entries = ch.entries
         for e in ch.entries:
@@ -515,16 +540,16 @@ class ArchiveBrowser(QDialog):
         shown = len(ch.entries)
         if ch.total == 0:
             return "Keine analysierten Fotos."
-        if self._searched:
-            q = f"„{self._searched}“"
+        if self._searching():
+            q = self._search_label()
             if shown == 0:
-                text = f"Nichts gefunden zu {q}."
-                if self.strict.currentData() != search.LEVELS[0][0]:
+                text = f"Nichts gefunden {q}."
+                if self.strict.currentData() != search.LEVELS[0].key:
                     text += " Vielleicht mit Treffer „Weit“ – oder anders beschreiben, z. B. ein ganzer Satz."
             elif shown < ch.matching:
-                text = f"{ch.matching} Treffer zu {q}, zeigt die {shown} passendsten."
+                text = f"{ch.matching} Treffer {q}, zeigt die {shown} passendsten."
             else:
-                text = f"{shown} Treffer zu {q}, die passendsten zuerst."
+                text = f"{shown} Treffer {q}, die passendsten zuerst."
             if ch.unsearched:
                 text += f" {ch.unsearched} Fotos ohne KI-Daten wurden nicht durchsucht."
             if ch.unrated:
@@ -571,10 +596,11 @@ class ArchiveBrowser(QDialog):
         if e.hints:
             tip.append(e.hints)
         r = self._relevance_now.get(e.rel)
-        if r is not None and self._searched:
-            fit = ("passt sehr gut" if r >= search.level_threshold("eng") else
-                   "passt gut" if r >= search.level_threshold("normal") else "passt vielleicht")
-            tip.append(f"Suche „{self._searched}“: {fit}")
+        if e.rel in self._examples:
+            tip.append("Beispielfoto der Suche nach ähnlichen")
+        elif r is not None and self._searching():
+            fit = "sehr gut" if r >= search.VERY_GOOD else "gut" if r >= search.GOOD else "vielleicht"
+            tip.append(f"Passt zur Suche: {fit}")
         if mark > 0:
             tip.append("★ Favorit")
         elif mark < 0:
@@ -605,23 +631,63 @@ class ArchiveBrowser(QDialog):
             self._searched = text
             self._fill()
 
+    def _searching(self) -> bool:
+        return bool(self._searched or self._examples)
+
+    def _search_label(self) -> str:
+        """„Trabant“ / ähnlich wie IMG_1.jpg / zu „Trabant“ und ähnlich wie 3 Fotos – for the summary."""
+        parts = []
+        if self._searched:
+            parts.append(f"zu „{self._searched}“")
+        if self._examples:
+            n = len(self._examples)
+            parts.append("ähnlich wie " + (self._examples[0].rsplit("/", 1)[-1] if n == 1 else f"{n} Fotos"))
+        return " und ".join(parts)
+
+    def find_similar(self, rels: list[str]) -> None:
+        """Search photos like ``rels`` (in every scope chosen from now on); [] ends it."""
+        if rels:
+            emb = self.archive.embeddings_of(rels)
+            vec = search.example_vector([emb.get(r) for r in rels])
+            if vec is None:
+                self.summary.setText("Für die ausgewählten Fotos hat das NAS noch keine KI-Daten – ähnliche lassen "
+                                     "sich erst nach der KI-Bewertung suchen.")
+                return
+            rels = [r for r in rels if r in emb]
+        else:
+            vec = None
+        self._examples, self._example_vec = rels, vec
+        n = len(rels)
+        self.example_label.setText("" if not n else "Ähnlich wie " + (rels[0].rsplit("/", 1)[-1] if n == 1
+                                                                       else f"{n} Fotos"))
+        self.example_label.setToolTip("\n".join(rels))
+        self.example_label.setVisible(bool(n))
+        self.example_clear.setVisible(bool(n))
+        self.search.setPlaceholderText("Optional zusätzlich beschreiben, z. B. Trabant Auto …" if n else
+                                       "Im Bild suchen, z. B. Trabi, Kuchen, Sonnenuntergang am See …")
+        self._fill()
+        for rel, item in self._items.items():
+            item.setSelected(rel in rels)
+
     def _relevance(self, key: str) -> dict[str, float] | None:
-        """Relevance of the photos in the scope for the search text, or None
-        (no search, or it cannot run: :attr:`_search_problem` says why)."""
+        """Relevance of the photos in the scope for the search text and/or the
+        example photos, or None (no search, or it cannot run:
+        :attr:`_search_problem` says why)."""
         self._search_problem = ""
-        if not self._searched:
+        if not self._searching():
             self.search_dl.hide()
             return None
-        missing = search.missing_packages()
-        if missing:
-            self._search_problem = (f"Für die Suche fehlen Python-Pakete ({', '.join(missing)}). Collagen einmal "
-                                    "über collagen.sh neu starten – dann werden sie installiert.")
-            return None
-        if not search.model_ready():
-            self.search_dl.show()
-            self._search_problem = (f"Für die Suche wird einmalig ein Sprachmodell gebraucht "
-                                    f"({search.DOWNLOAD_SIZE / 1e6:.0f} MB): Knopf „Suchmodell laden“.")
-            return None
+        if self._searched:  # the text needs the language model; examples alone do not
+            missing = search.missing_packages()
+            if missing:
+                self._search_problem = (f"Für die Suche fehlen Python-Pakete ({', '.join(missing)}). Collagen einmal "
+                                        "über collagen.sh neu starten – dann werden sie installiert.")
+                return None
+            if not search.model_ready():
+                self.search_dl.show()
+                self._search_problem = (f"Für die Suche wird einmalig ein Sprachmodell gebraucht "
+                                        f"({search.DOWNLOAD_SIZE / 1e6:.0f} MB): Knopf „Suchmodell laden“.")
+                return None
         self.search_dl.hide()
         emb = self._emb_cache.get(key)
         if emb is None:
@@ -635,12 +701,12 @@ class ArchiveBrowser(QDialog):
             else:
                 self._search_problem = "Für diese Fotos hat das NAS noch keine KI-Daten – die KI-Bewertung läuft noch."
             return None
-        ck = (key, self._searched)
+        ck = (key, self._searched, tuple(self._examples))
         if ck not in self._rel_cache:
             QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
             try:
-                encoder = search.get_encoder()  # about a second the first time
-                self._rel_cache[ck] = search.relevance(encoder, self._searched, emb)
+                encoder = search.get_encoder() if self._searched else None  # about a second the first time
+                self._rel_cache[ck] = search.relevance(encoder, self._searched, emb, self._example_vec)
             except Exception as ex:  # damaged model file, onnxruntime trouble, …
                 self._search_problem = f"Die Suche funktioniert gerade nicht: {ex}"
                 return None
@@ -696,6 +762,7 @@ class ArchiveBrowser(QDialog):
     # ------------------------------------------------------------------ actions
     def _update_buttons(self) -> None:
         sel = bool(self.grid.selectedItems())
+        self.similar_btn.setEnabled(sel)
         self.fav_btn.setEnabled(sel)
         self.hide_btn.setEnabled(sel)
         self.add_btn.setEnabled(sel)

@@ -216,7 +216,13 @@ die Fotos selbst werden nie verändert. Einrichtung: [nas/ANLEITUNG.md](nas/ANLE
   sicher ein Foto passen muss, die Filter darunter gelten weiter. Spitznamen und seltene Wörter
   kennt das Modell kaum – dann beschreiben („Trabant Auto“ oder „altes DDR-Auto“ statt „Trabi“).
   Beim ersten Mal lädt Collagen das Sprachmodell (139 MB, einmalig); gesucht wird lokal auf
-  dem Laptop, nichts geht ins Internet
+  dem Laptop, nichts geht ins Internet. Bei „Normal“ und „Eng“ muss ein Foto fast so gut passen
+  wie die besten Treffer – „Mercedes“ zwischen lauter Autos liefert nicht mehr jedes Auto
+- **Ähnliche suchen** (S): ein oder mehrere Fotos auswählen – Collagen sucht Fotos, auf denen
+  Ähnliches zu sehen ist; ideal für Dinge, die das Sprachmodell nicht kennt („alle Trabis im
+  Mai“: einen Trabi auswählen, dann links den Monat oder das Jahr anklicken). Braucht kein
+  Sprachmodell; ein Suchtext dazu („Trabant“) verbessert die Treffer, mehrere Beispielfotos auch.
+  ✕ neben „Ähnlich wie …“ beendet die Suche
 - **Filter:** „Beste zeigen“ (Anzahl), **KI-Note ab** (1–10, über alle Ordner vergleichbar),
   Kategorie, **Gesichter** (mit, ohne, Porträt, Gruppe ab 3), Screenshots & Co. und
   Ausgeblendete; darüber steht, wie viele Fotos passen
@@ -267,6 +273,7 @@ Fotoarchiv analysieren (läuft normalerweise im Docker-Container auf dem NAS):
 ~/collagen/collagen.sh archiv status /mnt/nas/Fotos
 ~/collagen/collagen.sh archiv beste /mnt/nas/Fotos "2026/26-01-11 SchneeHerzoBase" -n 10
 ~/collagen/collagen.sh archiv suchen /mnt/nas/Fotos "Kuchen auf dem Tisch" --ordner 2026/26-07
+~/collagen/collagen.sh archiv suchen /mnt/nas/Fotos --wie "2026/26-05-01 Treffen/IMG_1234.jpg" --ordner 2026
 ```
 
 ## Entwicklung

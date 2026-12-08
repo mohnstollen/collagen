@@ -46,9 +46,34 @@ def test_relevance_subtracts_the_neutral_text():
            "alles.jpg": enc._unit([0.3, 0.3, 1.0])}  # resembles everything a little
     rel = search.relevance(enc, "Trabi", emb)
     assert max(rel, key=rel.get) == "trabi.jpg"
-    assert rel["trabi.jpg"] > search.level_threshold("eng") > rel["alles.jpg"]
+    assert rel["trabi.jpg"] > search.level("eng").minimum > rel["alles.jpg"]
     assert search.relevance(enc, "Trabi", {}) == {}
-    assert search.level_threshold("unbekannt") == search.level_threshold("normal")
+    assert search.relevance(enc, "  ", emb) == {}
+    assert search.level("unbekannt") == search.level("normal")
+
+    # example photos: no text model needed; with a text both count
+    ex = search.example_vector([emb["see.jpg"], None])
+    rel = search.relevance(None, "", emb, ex)
+    assert max(rel, key=rel.get) == "see.jpg" and rel["see.jpg"] == pytest.approx(
+        (1 - search.IMAGE_BASE) / (search.IMAGE_UNIT - search.IMAGE_BASE), abs=1e-4)
+    both = search.relevance(enc, "Trabi", emb, ex)
+    text = search.relevance(enc, "Trabi", emb)
+    assert both["see.jpg"] == pytest.approx((text["see.jpg"] + rel["see.jpg"]) / 2)
+    assert search.example_vector([None]) is None
+
+
+def test_cutoff_follows_the_best_matches():
+    # a car meeting: every car resembles "Mercedes" a little, the Mercedes much more
+    rel = {f"auto{i}.jpg": 1.5 for i in range(40)}
+    rel.update({f"mercedes{i}.jpg": 5.0 for i in range(6)})
+    assert search.cutoff(rel, "weit") == search.level("weit").minimum
+    assert search.cutoff(rel, "normal") == pytest.approx(5.0 - 2.1)
+    assert {r for r, v in rel.items() if v >= search.cutoff(rel, "normal")} == {f"mercedes{i}.jpg" for i in range(6)}
+    # the example photos themselves are not "best matches"
+    assert search.cutoff(rel, "normal", exclude={f"mercedes{i}.jpg" for i in range(6)}) == 1.0
+    # few matches: the fixed minimum decides
+    assert search.cutoff({"a": 3.0, "b": 0.2}, "normal") == 1.0
+    assert search.cutoff({}, "eng") == search.level("eng").minimum
 
 
 def test_download_checks_every_file(tmp_path, monkeypatch):

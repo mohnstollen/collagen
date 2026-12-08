@@ -14,6 +14,16 @@ points the same way match.
 - Relevance: similarity to the query minus similarity to a neutral text
   ("etwas"). Some photos resemble every text a little more than others; the
   difference removes that and makes one threshold work for all searches.
+- Example photos ("find similar"): similarity of the image embeddings to the
+  mean of the examples. Needs no text model. With a text as well, both count
+  half – on car photos that found the right make best of all (text alone, one
+  example alone, three examples alone).
+- Relevance is scaled so that 1.0 is the threshold of "normal" for text and
+  examples alike. Besides the fixed minimum, a photo has to come reasonably
+  close to the best matches of the scope: searching "Mercedes" among photos of a
+  car meeting, every car resembles "Mercedes" a little; the cut keeps those
+  that resemble it about as much as the best ones (on car photos: precision
+  10 % -> 45 % at 92 % recall; for searches with few matches nothing changes).
 
 Needs ``onnxruntime`` and ``tokenizers``.
 """
@@ -62,20 +72,47 @@ TEMPLATE = "ein Foto von {}"
 NEUTRAL = "etwas"
 MAX_TOKENS = 64
 
-# minimum relevance per strictness; measured on test photos: "normal" finds
-# about 19 of 20 wanted photos with a few percent of wrong ones, which the order
-# by relevance puts at the end
-LEVELS = [("weit", "Weit – mehr Treffer, auch unsichere", 0.012),
-          ("normal", "Normal", 0.019),
-          ("eng", "Eng – nur ziemlich sichere Treffer", 0.028)]
+# scale of the relevance: text = (similarity - similarity to "etwas") / TEXT_UNIT;
+# examples = (cosine - IMAGE_BASE) / (IMAGE_UNIT - IMAGE_BASE). Measured on test
+# photos and 1600 car photos: unrelated photos of the same kind have a cosine of
+# about 0.6, the same car model about 0.78.
+TEXT_UNIT = 0.019
+IMAGE_BASE = 0.60
+IMAGE_UNIT = 0.76
+REFERENCE = 5  # the cut is measured from the 5th best photo (one odd photo does not decide)
+
+
+@dataclass(frozen=True)
+class Level:
+    key: str
+    label: str
+    minimum: float  # relevance needed in any case
+    margin: float | None  # at most this far below the best matches (None: no such cut)
+
+
+# "normal": about 19 of 20 wanted photos on the test photos
+LEVELS = [Level("weit", "Weit – mehr Treffer, auch unsichere", 0.63, None),
+          Level("normal", "Normal", 1.0, 2.1),
+          Level("eng", "Eng – nur ziemlich sichere Treffer", 1.47, 1.6)]
 DEFAULT_LEVEL = "normal"
+VERY_GOOD = 1.47
+GOOD = 1.0
 
 
-def level_threshold(key: str) -> float:
-    for k, _label, t in LEVELS:
-        if k == key:
-            return t
-    return level_threshold(DEFAULT_LEVEL)
+def level(key: str) -> Level:
+    return next((lv for lv in LEVELS if lv.key == key), None) or next(lv for lv in LEVELS if lv.key == DEFAULT_LEVEL)
+
+
+def cutoff(relevance: dict[str, float], key: str, exclude=()) -> float:
+    """Minimum relevance for strictness ``key`` among these photos (the example
+    photos themselves, in ``exclude``, do not count as best matches)."""
+    lv = level(key)
+    if lv.margin is None:
+        return lv.minimum
+    scores = sorted((v for r, v in relevance.items() if r not in exclude), reverse=True)
+    if not scores:
+        return lv.minimum
+    return max(lv.minimum, scores[min(REFERENCE, len(scores)) - 1] - lv.margin)
 
 
 def missing_packages() -> list[str]:
@@ -182,14 +219,31 @@ class TextEncoder:
         return self._cache[text]
 
 
-def relevance(encoder, text: str, embeddings: dict[str, np.ndarray]) -> dict[str, float]:
-    """{rel: relevance} for the photos with an embedding; higher is better.
-    ``encoder`` needs ``query(text)`` and ``neutral``."""
-    if not embeddings:
+def example_vector(embeddings) -> np.ndarray | None:
+    """Mean direction of the example photos' embeddings."""
+    vs = [v for v in embeddings if v is not None]
+    if not vs:
+        return None
+    v = np.mean(np.stack(vs), axis=0)
+    return v / max(float(np.linalg.norm(v)), 1e-8)
+
+
+def relevance(encoder, text: str, embeddings: dict[str, np.ndarray],
+              example: np.ndarray | None = None) -> dict[str, float]:
+    """{rel: relevance} for the photos with an embedding; higher is better, 1.0
+    is the threshold of "normal". ``encoder`` (needs ``query(text)`` and
+    ``neutral``) is only used with a text; ``example`` from :func:`example_vector`."""
+    text = " ".join(text.split())
+    if not embeddings or (not text and example is None):
         return {}
     rels = list(embeddings)
     mat = np.stack([embeddings[r] for r in rels])
-    scores = mat @ encoder.query(text) - mat @ encoder.neutral
+    parts = []
+    if text:
+        parts.append((mat @ encoder.query(text) - mat @ encoder.neutral) / TEXT_UNIT)
+    if example is not None:
+        parts.append((mat @ example - IMAGE_BASE) / (IMAGE_UNIT - IMAGE_BASE))
+    scores = np.mean(parts, axis=0)
     return {r: float(s) for r, s in zip(rels, scores)}
 
 
@@ -206,5 +260,5 @@ def get_encoder() -> TextEncoder:
         return _encoder
 
 
-__all__ = ["DOWNLOAD_SIZE", "FILES", "LEVELS", "DownloadCancelled", "TextEncoder", "download", "get_encoder",
-           "level_threshold", "missing_packages", "model_ready", "relevance"]
+__all__ = ["DOWNLOAD_SIZE", "FILES", "LEVELS", "DownloadCancelled", "TextEncoder", "cutoff", "download",
+           "example_vector", "get_encoder", "level", "missing_packages", "model_ready", "relevance"]
