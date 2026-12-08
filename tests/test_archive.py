@@ -17,6 +17,8 @@ from collagen.core.archive import ArchiveAnalyzer, content_id, find_root, lookup
 def _isolated(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
     monkeypatch.delenv("COLLAGEN_KEIN_ARCHIV", raising=False)
+    if "real_model" not in os.environ.get("PYTEST_CURRENT_TEST", ""):
+        monkeypatch.setenv("COLLAGEN_MODELLE", str(tmp_path / "keine-modelle"))  # no AI unless a test fakes it
     arc.forget_archives()
     yield
     arc.forget_archives()
@@ -41,6 +43,7 @@ def _tree(root: Path) -> Path:
 
 
 def _run(root: Path, only=("2026",), **kw):
+    kw.setdefault("ai", None)
     an = ArchiveAnalyzer(root, list(only), workers=2, log=lambda _m: None, **kw)
     try:
         return an.run()
@@ -226,3 +229,155 @@ def test_folders_usable_while_first_run_is_going(tmp_path):
     st = _run(root)  # continues with the rest
     assert st.analysed == 3 and st.unchanged == 6
     assert arch.refresh(force=True) and len(arch.folders()) == 2
+
+
+# ---------------------------------------------------------------- AI rating
+class FakeRater:
+    """Stands in for the CLIP model: bright photos are 'beautiful', a photo whose
+    name contains 'screenshot' is unwanted; the embedding follows the colour."""
+
+    def rate(self, img):
+        import numpy as np
+
+        from collagen.core.ai import AiResult
+
+        arr = np.asarray(img.convert("RGB").resize((8, 8)), dtype=np.float32).ravel()
+        e = arr / (np.linalg.norm(arr) or 1)
+        e = np.concatenate([e, np.zeros(512 - len(e), dtype=np.float32)])
+        mean = float(arr.mean())
+        junk = 0.9 if mean > 225 else 0.1  # the "screenshot": almost white
+        return AiResult(e, 3.0 + mean / 40, "Screenshot" if junk > 0.5 else "Landschaft", junk)
+
+
+@pytest.fixture
+def fake_ai(monkeypatch):
+    from collagen.core import ai
+
+    monkeypatch.setattr(ai, "available", lambda: True)
+    monkeypatch.setattr(ai, "get_rater", lambda: FakeRater())
+
+
+def test_ai_rating_added_to_existing_archive(tmp_path, fake_ai):
+    root = _tree(tmp_path / "Fotos")
+    shot = root / "2026" / "26-01-11 SchneeHerzoBase" / "Screenshot_1.jpg"
+    make_photo(shot, (1080, 2340), (252, 252, 252))
+    st = _run(root, ai=False)  # first without the model
+    assert st.analysed == 10 and st.rated == 0
+    st = _run(root)  # model installed later: only the rating is added, nothing analysed again
+    assert (st.analysed, st.reused, st.rated, st.unchanged) == (0, 0, 10, 0)
+    assert _run(root).rated == 0
+
+    arch = open_archive(root)
+    assert arch.ai_count() == 10
+    entries = arch.folder_entries("2026/26-01-11 SchneeHerzoBase")
+    # flagged photos (the screenshot and the blurry one) come last
+    last = next(e for e in entries[-2:] if e.rel.endswith("Screenshot_1.jpg"))
+    assert "unerwuenscht" in last.flags and "Screenshot?" in last.hints
+    assert all("unerwuenscht" not in e.flags for e in entries[:-2])
+    assert all(e.aesthetic is not None and e.tag for e in entries)
+    # the laptop sees the rating in the metrics (and so in its own assessment)
+    m = arch.entry(shot).metrics
+    assert m.junk == pytest.approx(0.9) and m.tag == "Screenshot"
+    # embeddings stay on the NAS
+    import sqlite3
+
+    db = sqlite3.connect(root / ".collagen" / "archiv.sqlite")
+    assert db.execute("SELECT COUNT(*) FROM ai WHERE emb IS NOT NULL").fetchone()[0] == 0
+    db = sqlite3.connect(root / ".collagen" / "arbeit.sqlite")
+    assert db.execute("SELECT COUNT(*) FROM ai WHERE emb IS NOT NULL").fetchone()[0] == 10
+
+
+def test_new_photos_get_ai_rating_in_the_same_pass(tmp_path, fake_ai):
+    root = _tree(tmp_path / "Fotos")
+    st = _run(root)
+    assert st.analysed == 9 and st.rated == 9
+
+
+def test_ai_required_but_missing(tmp_path, monkeypatch):
+    from collagen.core import ai
+
+    monkeypatch.setattr(ai, "available", lambda: False)
+    root = _tree(tmp_path / "Fotos")
+    with pytest.raises(RuntimeError, match="KI-Modell"):
+        ArchiveAnalyzer(root, ["2026"], ai=True, log=lambda _m: None)
+
+
+def test_assess_uses_aesthetic_and_flags_junk():
+    from datetime import datetime
+
+    from collagen.core.analysis import Metrics, assess
+    from collagen.core.photos import PhotoInfo
+
+    infos = [PhotoInfo(Path(f"{i}.jpg"), 4000, 3000, datetime(2026, 1, 1, 10, i), 0, 0) for i in range(3)]
+    same = dict(sharpness=200.0, dark=0.01, bright=0.01, mean=120.0, contrast=50.0)
+    ms = [Metrics(**same, phash=h, aesthetic=a, junk=j, tag=t)
+          for h, a, j, t in (("0f0f0f0f0f0f0f0f", 6.5, 0.1, "Landschaft"),
+                             ("f0f0f0f0f0f0f0f0", 4.0, 0.1, "Essen"),
+                             ("123456789abcdef0", 6.0, 0.8, "Bildschirm/Display"))]
+    q = assess(infos, ms)
+    assert q[0].score > q[1].score
+    assert q[2].junk and not q[0].junk and q[2].score < q[1].score
+    assert "Bildschirm/Display?" in q[2].hints
+
+
+def test_diverse_order_knows_same_scene_from_embeddings():
+    import numpy as np
+    from datetime import datetime, timedelta
+
+    from collagen.core.analysis import Metrics, Quality
+    from collagen.core.photos import PhotoInfo
+    from collagen.core.selection import diverse_order
+
+    paths = [Path(f"p{i}.jpg") for i in range(3)]
+    # different pixels (hashes far apart) and hours apart, but the same scene for CLIP
+    hashes = ["0f0f0f0f0f0f0f0f", "f0f0f0f0f0f0f0f0", "123456789abcdef0"]
+    infos = {p: PhotoInfo(p, 4000, 3000, datetime(2026, 7, 1) + timedelta(hours=5 * i), 0, 0)
+             for i, p in enumerate(paths)}
+    ratings = {p: Quality(Metrics(100, 0, 0, 120, 50, h), s) for p, h, s in zip(paths, hashes, (90, 85, 70))}
+    a = np.zeros(512, dtype=np.float32)
+    a[0] = 1
+    b = a.copy()
+    b[1] = 0.1
+    c = np.zeros(512, dtype=np.float32)
+    c[5] = 1
+    emb = {paths[0]: a, paths[1]: b / np.linalg.norm(b), paths[2]: c}
+    assert diverse_order(paths, infos, ratings) == paths
+    assert diverse_order(paths, infos, ratings, emb) == [paths[0], paths[2], paths[1]]
+
+
+def test_categories_and_preprocessing():
+    import numpy as np
+    from PIL import Image
+
+    from collagen.core import ai
+
+    cats = ai._Categories()
+    assert "Screenshot" in cats.labels and cats.junk.sum() >= 5
+    k = cats.labels.index("Landschaft")
+    tag, junk = cats.classify(cats.emb[k])
+    assert tag == "Landschaft" and junk < 0.5
+    tag, junk = cats.classify(cats.emb[cats.labels.index("Screenshot")])
+    assert junk > 0.5
+    x = ai.preprocess(Image.new("RGB", (4000, 1000), (255, 0, 0)))
+    assert x.shape == (1, 3, 224, 224) and x.dtype == np.float32
+    e = np.random.default_rng(1).normal(size=512).astype(np.float32)
+    back = ai.from_blob(ai.to_blob(e / np.linalg.norm(e)))
+    assert float(back @ (e / np.linalg.norm(e))) > 0.999
+
+
+@pytest.mark.skipif(not __import__("collagen.core.ai", fromlist=["available"]).available(),
+                    reason="KI-Modell nicht installiert (COLLAGEN_MODELLE)")
+def test_real_model_rates_photo_and_screenshot(tmp_path):
+    from PIL import Image, ImageDraw
+
+    from collagen.core import ai
+
+    r = ai.Rater()
+    shot = Image.new("RGB", (1080, 2340), "white")
+    d = ImageDraw.Draw(shot)
+    for i in range(30):
+        d.text((60, 220 + i * 65), "Nachricht: Treffen wir uns um 18 Uhr am Bahnhof?", fill="black", font_size=34)
+    res = r.rate(shot)
+    assert res.junk > 0.5 and res.aesthetic < 4
+    photo = Image.open(make_photo(tmp_path / "x.jpg", (1600, 1200)))
+    assert r.rate(photo).embedding.shape == (512,)

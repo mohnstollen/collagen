@@ -34,6 +34,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
+from PIL import Image
+
 from .analysis import ANALYSIS_VERSION, ANALYSIS_SIZE, Metrics, Quality, assess, measure
 from .photos import PhotoInfo, is_supported, load_proxy, read_info
 
@@ -59,6 +61,8 @@ CREATE INDEX IF NOT EXISTS files_folder ON files(folder);
 CREATE INDEX IF NOT EXISTS files_id ON files(id);
 CREATE TABLE IF NOT EXISTS folders (
     folder TEXT PRIMARY KEY, photos INT, first TEXT, last TEXT, dirty INT);
+CREATE TABLE IF NOT EXISTS ai (
+    id TEXT PRIMARY KEY, version INT, aesthetic REAL, junk REAL, tag TEXT, emb BLOB);
 """
 
 
@@ -107,6 +111,13 @@ def _from_iso(s: str | None) -> datetime | None:
         return None
 
 
+def _with_ai(m: Metrics, aesthetic, junk, tag) -> Metrics:
+    """Metrics with the AI rating of the NAS attached (if there is one)."""
+    if aesthetic is not None:
+        m.aesthetic, m.junk, m.tag = float(aesthetic), float(junk or 0.0), tag or ""
+    return m
+
+
 def format_duration(seconds: float) -> str:
     seconds = int(max(0, seconds))
     h, rest = divmod(seconds, 3600)
@@ -124,6 +135,7 @@ class RunStats:
     found: int = 0
     analysed: int = 0
     reused: int = 0  # moved/copied photos recognised by their content
+    rated: int = 0  # AI rating added
     unchanged: int = 0
     removed: int = 0
     failed: int = 0
@@ -133,7 +145,7 @@ class RunStats:
 
 
 def _analyse_file(path: Path, preview_path: Path | None, preview_size: int):
-    """Worker: info, metrics and preview of one photo (no database access)."""
+    """Worker: info, metrics, preview and the decoded image of one photo (no database access)."""
     info = read_info(path)
     size = max(ANALYSIS_SIZE, preview_size)
     img = load_proxy(path, size).convert("RGB")
@@ -149,7 +161,16 @@ def _analyse_file(path: Path, preview_path: Path | None, preview_size: int):
         pv.save(tmp, "JPEG", quality=PREVIEW_QUALITY, optimize=True)
         os.replace(tmp, preview_path)
         stored = max(pv.size)
-    return info, m, stored
+    return info, m, stored, img
+
+
+def _load_for_ai(path: Path, preview: Path | None) -> Image.Image:
+    """A small copy for the AI rating: the stored preview, else the original."""
+    if preview is not None and preview.is_file():
+        with Image.open(preview) as im:
+            im.draft("RGB", (448, 448))
+            return im.convert("RGB")
+    return load_proxy(path, ANALYSIS_SIZE)
 
 
 class ArchiveAnalyzer:
@@ -167,7 +188,9 @@ class ArchiveAnalyzer:
         preview_size: int = PREVIEW_SIZE,
         log: Callable[[str], None] = print,
         publish_every: float = 900.0,
+        ai: bool | None = None,
     ):
+        """``ai``: rate with the CLIP model (None = if it is installed)."""
         self.root = Path(root)
         self.only = [_nfc(o.strip("/")) for o in (only or []) if o.strip("/")]
         self.workers = max(1, workers)
@@ -186,6 +209,14 @@ class ArchiveAnalyzer:
         self.db.execute("INSERT OR REPLACE INTO meta VALUES ('schema', ?)", (str(SCHEMA),))
         self.db.commit()
         self._last_publish = 0.0
+        self.rater = None
+        if ai or ai is None:
+            from . import ai as ai_mod
+
+            if ai_mod.available():
+                self.rater = ai_mod.get_rater()
+            elif ai:
+                raise RuntimeError(f"KI-Modell nicht gefunden: {ai_mod.model_path()}")
 
     # ------------------------------------------------------------------ scanning
     def _scan(self) -> dict[str, tuple[Path, int, float]]:
@@ -228,6 +259,10 @@ class ArchiveAnalyzer:
             r[0]: r[1]
             for r in db.execute("SELECT id, preview FROM photos WHERE version = ?", (ANALYSIS_VERSION,))
         }
+        from .ai import AI_VERSION
+
+        rated = {r[0] for r in db.execute("SELECT id FROM ai WHERE version = ?", (AI_VERSION,))}
+        ai_only: set[str] = set()  # unchanged photos that only lack the AI rating
         dirty: set[str] = set()
 
         # files that are gone
@@ -248,15 +283,21 @@ class ArchiveAnalyzer:
                     stats.unchanged += 1
                     continue
                 if k[2] in valid and not needs_preview(k[2]):
-                    stats.unchanged += 1
-                    continue
+                    if self.rater is None or k[2] in rated:
+                        stats.unchanged += 1
+                        continue
+                    ai_only.add(rel)
             todo.append(rel)
         todo.sort()
         if limit is not None:
             todo = todo[:limit]
         if todo:
-            self.log(f"{stats.found} Fotos gefunden, {len(todo)} neu oder geändert, {stats.unchanged} unverändert.")
-        self._process(todo, found, valid, dirty, stats, t0)
+            new = len([r for r in todo if r not in ai_only])
+            msg = f"{stats.found} Fotos gefunden, {new} neu oder geändert, {stats.unchanged} unverändert"
+            if ai_only:
+                msg += f", {len(ai_only)} bekommen die KI-Bewertung"
+            self.log(msg + "." + ("" if self.rater else " (ohne KI-Bewertung: Modell nicht installiert)"))
+        self._process(todo, found, valid, rated, ai_only, dirty, stats, t0)
 
         # folders: rate and rank again where something changed
         db.execute("DELETE FROM folders WHERE folder NOT IN (SELECT DISTINCT folder FROM files)")
@@ -273,7 +314,7 @@ class ArchiveAnalyzer:
         self._status("fertig", self._summary(stats), stats)
         return stats
 
-    def _process(self, todo, found, valid, dirty, stats: RunStats, t0: float) -> None:
+    def _process(self, todo, found, valid, rated, ai_only, dirty, stats: RunStats, t0: float) -> None:
         from concurrent.futures import ThreadPoolExecutor
 
         if not todo:
@@ -282,18 +323,25 @@ class ArchiveAnalyzer:
         lock = threading.Lock()
         t_start = time.monotonic()
 
+        rater = self.rater
+
         def job(rel: str):
             path, size, _mtime = found[rel]
             try:
                 pid = content_id(path, size)
                 with lock:
                     have = valid.get(pid)
+                    need_ai = rater is not None and pid not in rated
                 if have is not None and (self.preview_size <= 0 or have > 0):
-                    return rel, pid, None, None, 0, None  # same content already analysed (moved/copied)
-                info, m, stored = _analyse_file(path, self.dir / preview_rel(pid), self.preview_size)
-                return rel, pid, info, m, stored, None
+                    # same content already analysed (unchanged, moved or copied)
+                    if not need_ai:
+                        return rel, pid, None, None, 0, None, None
+                    img = _load_for_ai(path, self.dir / preview_rel(pid) if have else None)
+                    return rel, pid, None, None, 0, rater.rate(img), None
+                info, m, stored, img = _analyse_file(path, self.dir / preview_rel(pid), self.preview_size)
+                return rel, pid, info, m, stored, (rater.rate(img) if need_ai else None), None
             except Exception as exc:  # noqa: BLE001 - unreadable file: note it and go on
-                return rel, None, None, None, 0, exc
+                return rel, None, None, None, 0, None, exc
 
         # rate a folder as soon as all its photos are through, so that the results of
         # a long first run become usable folder by folder
@@ -322,7 +370,7 @@ class ArchiveAnalyzer:
                 if nxt is not None:
                     pending.add(ex.submit(job, nxt))
                 done += 1
-                rel, pid, info, m, stored, exc = fut.result()
+                rel, pid, info, m, stored, air, exc = fut.result()
                 path, size, mtime = found[rel]
                 if exc is not None:
                     stats.failed += 1
@@ -344,8 +392,16 @@ class ArchiveAnalyzer:
                     with lock:
                         valid[pid] = stored
                     stats.analysed += 1
-                else:
+                elif rel not in ai_only:
                     stats.reused += 1
+                if air is not None:
+                    from .ai import AI_VERSION, to_blob
+
+                    db.execute("INSERT OR REPLACE INTO ai VALUES (?,?,?,?,?,?)",
+                               (pid, AI_VERSION, air.aesthetic, air.junk, air.tag, to_blob(air.embedding)))
+                    with lock:
+                        rated.add(pid)
+                    stats.rated += 1
                 db.execute(
                     "INSERT OR REPLACE INTO files (rel, folder, size, mtime, id, error) VALUES (?,?,?,?,?,NULL)",
                     (rel, folder_of(rel), size, mtime, pid),
@@ -375,10 +431,14 @@ class ArchiveAnalyzer:
         from .selection import diverse_order
 
         db = self.db
+        from .ai import AI_VERSION, from_blob
+
         rows = db.execute(
-            "SELECT f.rel, p.width, p.height, p.taken, p.metrics, f.mtime, f.size FROM files f "
-            "JOIN photos p ON p.id = f.id WHERE f.folder = ? AND p.version = ? ORDER BY f.rel",
-            (folder, ANALYSIS_VERSION),
+            "SELECT f.rel, p.width, p.height, p.taken, p.metrics, f.mtime, f.size, "
+            "a.aesthetic, a.junk, a.tag, a.emb FROM files f JOIN photos p ON p.id = f.id "
+            "LEFT JOIN ai a ON a.id = f.id AND a.version = ? "
+            "WHERE f.folder = ? AND p.version = ? ORDER BY f.rel",
+            (AI_VERSION, folder, ANALYSIS_VERSION),
         ).fetchall()
         if not rows:
             db.execute("DELETE FROM folders WHERE folder = ?", (folder,))
@@ -387,13 +447,15 @@ class ArchiveAnalyzer:
         infos = {
             Path(r[0]): PhotoInfo(Path(r[0]), r[1], r[2], _from_iso(r[3]), r[5] or 0.0, r[6] or 0) for r in rows
         }
-        metrics = [Metrics(**json.loads(r[4])) for r in rows]
+        metrics = [_with_ai(Metrics(**json.loads(r[4])), r[7], r[8], r[9]) for r in rows]
         qs = assess([infos[p] for p in paths], metrics)
         ratings = dict(zip(paths, qs))
-        order = diverse_order(paths, infos, ratings)
+        embeddings = {Path(r[0]): from_blob(r[10]) for r in rows if r[10]}
+        order = diverse_order(paths, infos, ratings, embeddings)
         pick = {p: i + 1 for i, p in enumerate(order)}
         for p, q in ratings.items():
-            flags = ",".join(k for k, v in (("unscharf", q.blurry), ("dunkel", q.dark), ("hell", q.bright)) if v)
+            flags = ",".join(k for k, v in (("unscharf", q.blurry), ("dunkel", q.dark), ("hell", q.bright),
+                                            ("unerwuenscht", q.junk)) if v)
             db.execute(
                 "UPDATE files SET score = ?, hints = ?, flags = ?, grp = ?, best = ?, pick = ? WHERE rel = ?",
                 (q.score, "; ".join(q.hints), flags, q.group, int(q.best_in_group), pick[p], p.as_posix()),
@@ -416,6 +478,7 @@ class ArchiveAnalyzer:
             except OSError:
                 pass
             db.execute("DELETE FROM photos WHERE id = ?", (pid,))
+        db.execute("DELETE FROM ai WHERE id NOT IN (SELECT id FROM photos)")
         db.commit()
 
     def publish(self, force: bool = False) -> None:
@@ -431,6 +494,9 @@ class ArchiveAnalyzer:
         dst = sqlite3.connect(str(tmp))
         self.db.backup(dst)
         dst.execute("PRAGMA journal_mode=DELETE")
+        dst.execute("UPDATE ai SET emb = NULL")  # embeddings are only needed on the NAS
+        dst.commit()
+        dst.execute("VACUUM")
         dst.execute("INSERT OR REPLACE INTO meta VALUES ('published', ?)", (_iso(datetime.now()),))
         dst.commit()
         dst.close()
@@ -442,6 +508,8 @@ class ArchiveAnalyzer:
         parts = [f"{s.found} Fotos", f"{s.analysed} analysiert"]
         if s.reused:
             parts.append(f"{s.reused} verschoben/kopiert erkannt")
+        if s.rated:
+            parts.append(f"{s.rated} mit KI bewertet")
         if s.removed:
             parts.append(f"{s.removed} entfernt")
         if s.failed:
@@ -502,6 +570,9 @@ class Entry:
     group: int | None = None
     best: bool = True
     pick: int | None = None
+    aesthetic: float | None = None  # AI rating about 1..10 (None = not rated)
+    tag: str = ""  # AI category, e.g. "Landschaft"
+    junk: float | None = None  # probability of screenshot, document, …
 
 
 @dataclass
@@ -588,13 +659,21 @@ class Archive:
             return {}
 
     # ------------------------------------------------------------------ photos
+    _FROM = "files f JOIN photos p ON p.id = f.id LEFT JOIN ai a ON a.id = f.id"
     _COLS = ("f.rel, f.size, f.mtime, p.width, p.height, p.taken, p.metrics, p.preview, p.id, p.version, "
-             "f.score, f.hints, f.flags, f.grp, f.best, f.pick")
+             "f.score, f.hints, f.flags, f.grp, f.best, f.pick, a.aesthetic, a.junk, a.tag, a.version")
 
     def _entry(self, r) -> Entry:
-        metrics = Metrics(**json.loads(r[6])) if r[6] and r[9] == ANALYSIS_VERSION else None
+        from .ai import AI_VERSION
+
+        has_ai = r[19] == AI_VERSION
+        aes, junk, tag = (r[16], r[17], r[18] or "") if has_ai else (None, None, "")
+        metrics = None
+        if r[6] and r[9] == ANALYSIS_VERSION:
+            metrics = _with_ai(Metrics(**json.loads(r[6])), aes, junk, tag)
         return Entry(r[0], r[1], r[2], r[3], r[4], _from_iso(r[5]), metrics, r[7] or 0, r[8],
-                     r[10], r[11] or "", r[12] or "", r[13], bool(r[14]) if r[14] is not None else True, r[15])
+                     r[10], r[11] or "", r[12] or "", r[13], bool(r[14]) if r[14] is not None else True, r[15],
+                     aes, tag, junk)
 
     def entry(self, path: Path, st: os.stat_result | None = None) -> Entry | None:
         """The entry for ``path`` if the archive has it for the file as it is now."""
@@ -602,7 +681,7 @@ class Archive:
             rel = rel_key(self.root, Path(path))
         except ValueError:
             return None
-        rows = self._query(f"SELECT {self._COLS} FROM files f JOIN photos p ON p.id = f.id WHERE f.rel = ?", (rel,))
+        rows = self._query(f"SELECT {self._COLS} FROM {self._FROM} WHERE f.rel = ?", (rel,))
         if not rows:
             return None
         e = self._entry(rows[0])
@@ -620,6 +699,14 @@ class Archive:
         p = self.root / DIR / preview_rel(e.pid)
         return p
 
+    def ai_count(self) -> int:
+        """Photos with an AI rating of the current version."""
+        from .ai import AI_VERSION
+
+        rows = self._query("SELECT COUNT(*) FROM files f JOIN ai a ON a.id = f.id WHERE a.version = ?",
+                           (AI_VERSION,))
+        return rows[0][0] if rows else 0
+
     def folders(self) -> list[FolderEntry]:
         rows = self._query("SELECT folder, photos, first, last FROM folders WHERE photos > 0 ORDER BY folder")
         return [FolderEntry(r[0], r[1], _from_iso(r[2]), _from_iso(r[3])) for r in rows]
@@ -627,7 +714,7 @@ class Archive:
     def folder_entries(self, folder: str) -> list[Entry]:
         """Photos of ``folder``, in the order worth picking (best and most varied first)."""
         rows = self._query(
-            f"SELECT {self._COLS} FROM files f JOIN photos p ON p.id = f.id WHERE f.folder = ? "
+            f"SELECT {self._COLS} FROM {self._FROM} WHERE f.folder = ? "
             "ORDER BY f.pick IS NULL, f.pick, f.rel",
             (folder,),
         )

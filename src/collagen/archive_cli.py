@@ -40,6 +40,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="immer wieder laufen, z. B. 6h (für den Docker-Container)")
     a.add_argument("--limit", type=int, default=None, help="höchstens so viele Fotos analysieren (zum Ausprobieren)")
     a.add_argument("--nice", type=int, default=10, help="niedrigere Priorität, damit das NAS reaktionsfähig bleibt")
+    a.add_argument("--ohne-ki", dest="no_ai", action="store_true",
+                   help="ohne KI-Bewertung (Ästhetik, Kategorien, Szenen-Ähnlichkeit)")
 
     s = sub.add_parser("status", help="Stand der Analyse anzeigen")
     s.add_argument("wurzel", type=Path)
@@ -74,11 +76,13 @@ def analyse(args) -> int:
         raise KeyboardInterrupt
 
     signal.signal(signal.SIGTERM, on_term)
-    an = ArchiveAnalyzer(root, args.ordner, workers=args.prozesse, preview_size=args.vorschau, log=_log)
+    an = ArchiveAnalyzer(root, args.ordner, workers=args.prozesse, preview_size=args.vorschau, log=_log,
+                         ai=False if args.no_ai else None)
     try:
         while True:
             scope = ", ".join(args.ordner) if args.ordner else "alle Ordner"
-            _log(f"Analyse startet: {root} ({scope}), {args.prozesse} gleichzeitig")
+            ki = "mit KI-Bewertung" if an.rater is not None else "ohne KI-Bewertung"
+            _log(f"Analyse startet: {root} ({scope}), {args.prozesse} gleichzeitig, {ki}")
             try:
                 st = an.run(limit=args.limit)
             except KeyboardInterrupt:
@@ -114,7 +118,7 @@ def status(args) -> int:
     if st:
         print(f"Zustand: {st.get('zustand', '?')} – {st.get('meldung', '')} (Stand {st.get('stand', '?')})")
     pub = a.published()
-    print(f"Ordner: {len(folders)}, Fotos: {sum(f.photos for f in folders)}"
+    print(f"Ordner: {len(folders)}, Fotos: {sum(f.photos for f in folders)}, KI-bewertet: {a.ai_count()}"
           + (f", veröffentlicht {pub:%d.%m.%Y %H:%M}" if pub else ""))
     for e in st.get("fehler", [])[:10]:
         print(f"  nicht lesbar: {e}")
@@ -132,7 +136,8 @@ def best(args) -> int:
     for e in entries:
         mark = " ★" if a.favourites().get(e.rel, 0) > 0 else ""
         hints = f"  ({e.hints})" if e.hints else ""
-        print(f"{e.pick:4d}. {e.score or 0:5.1f}  {e.rel}{mark}{hints}")
+        ki = f"  KI {e.aesthetic:.1f} {e.tag}".rstrip() if e.aesthetic is not None else ""
+        print(f"{e.pick:4d}. {e.score or 0:5.1f}  {e.rel}{mark}{ki}{hints}")
     return 0
 
 

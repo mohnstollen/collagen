@@ -36,6 +36,10 @@ class Metrics:
     contrast: float  # luminance standard deviation
     phash: str  # 64-bit perceptual hash, hex
     faces: list = field(default_factory=list)  # [x, y, w, h, score], normalised, largest first
+    # AI rating from the photo archive (NAS), None if not rated
+    aesthetic: float | None = None  # about 1 (bad) .. 10 (beautiful)
+    junk: float | None = None  # probability of screenshot, document, receipt, display, accident
+    tag: str = ""  # category, e.g. "Landschaft"
 
 
 @dataclass
@@ -51,6 +55,7 @@ class Quality:
     group_size: int = 1
     best_in_group: bool = True
     hints: list[str] = field(default_factory=list)
+    junk: bool = False  # AI: probably a screenshot, document, receipt, …
 
 
 def measure(img: Image.Image) -> Metrics:
@@ -126,18 +131,17 @@ class AnalysisCache:
 
 
 def measure_file(path: Path, cache: AnalysisCache | None = None) -> Metrics:
+    from .archive import lookup
+
+    hit = lookup(path)  # analysed on the NAS (possibly with AI rating): always the newest
+    if hit is not None and hit[1].metrics is not None:
+        return hit[1].metrics
     key = file_key(path)
     if cache is not None:
         m = cache.get(key)
         if m is not None:
             return m
-    from .archive import lookup
-
-    hit = lookup(path)  # analysed on the NAS
-    if hit is not None and hit[1].metrics is not None:
-        m = hit[1].metrics
-    else:
-        m = measure(load_proxy(path, ANALYSIS_SIZE))
+    m = measure(load_proxy(path, ANALYSIS_SIZE))
     if cache is not None:
         cache.put(key, m)
     return m
@@ -188,6 +192,8 @@ def assess(infos: list[PhotoInfo], metrics: list[Metrics]) -> list[Quality]:
     sharp_rank = _percentile_ranks(sharp)
     median_sharp = float(np.median(sharp))
     mp_rank = _percentile_ranks([i.megapixels for i in infos])
+    rated = [i for i, m in enumerate(metrics) if m.aesthetic is not None]
+    aes_rank = dict(zip(rated, _percentile_ranks([metrics[i].aesthetic for i in rated])))
 
     results: list[Quality] = []
     for i, (info, m) in enumerate(zip(infos, metrics)):
@@ -207,9 +213,18 @@ def assess(infos: list[PhotoInfo], metrics: list[Metrics]) -> list[Quality]:
         exposure = 1.0 - min(1.0, 1.5 * max(0.0, m.dark - 0.05) + 1.5 * max(0.0, m.bright - 0.05))
         exposure *= min(1.0, m.contrast / 40.0)
         score = 100 * (0.5 * sharp_rank[i] + 0.3 * exposure + 0.2 * mp_rank[i])
+        junk = False
+        if m.aesthetic is not None:
+            # AI: half technical quality, half beauty (absolute and within the folder)
+            beauty = 0.5 * min(1.0, max(0.0, (m.aesthetic - 3.5) / 3.0)) + 0.5 * aes_rank[i]
+            score = 0.5 * score + 50 * beauty
+            if (m.junk or 0.0) >= 0.5:
+                junk = True
+                score *= 0.4
+                hints.append(f"{m.tag}?" if m.tag else "Screenshot/Dokument?")
         if blurry:
             score *= 0.5
-        results.append(Quality(m, round(score, 1), blurry, dark, bright, hints=hints))
+        results.append(Quality(m, round(score, 1), blurry, dark, bright, hints=hints, junk=junk))
 
     roots = group_duplicates([m.phash for m in metrics], [i.taken for i in infos])
     members: dict[int, list[int]] = {}

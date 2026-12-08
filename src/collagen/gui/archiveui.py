@@ -232,6 +232,9 @@ class ArchiveBrowser(QDialog):
         pub = self.archive.published()
         st = self.archive.status()
         text = f"{total} Fotos in {len(folders)} Ordnern analysiert"
+        rated = self.archive.ai_count()
+        if rated:
+            text += f", {'alle' if rated >= total else rated} mit KI bewertet"
         if pub:
             text += f" · Stand {pub:%d.%m.%Y %H:%M}"
         if st.get("zustand") == "läuft":
@@ -317,7 +320,10 @@ class ArchiveBrowser(QDialog):
         name = e.rel.rsplit("/", 1)[-1]
         prefix = "★ " if mark > 0 else ("⊘ " if mark < 0 else "")
         item.setText(f"{prefix}{name}")
-        tip = [name, f"Bewertung {e.score:.0f}/100" if e.score is not None else "", f"{e.width} × {e.height} px"]
+        tip = [name, f"Bewertung {e.score:.0f}/100" if e.score is not None else ""]
+        if e.aesthetic is not None:
+            tip.append(f"KI-Ästhetik {e.aesthetic:.1f}/10" + (f" · {e.tag}" if e.tag else ""))
+        tip.append(f"{e.width} × {e.height} px")
         if e.taken:
             tip.append(f"{e.taken:%d.%m.%Y %H:%M}")
         if e.hints:

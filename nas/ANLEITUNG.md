@@ -8,12 +8,17 @@ Getestet für das **DXP2800** (Intel N100, UGOS Pro) mit der Ordnerstruktur `Fot
 
 - Der Docker-Container `collagen-archiv` durchsucht `Fotos/2026` alle 6 Stunden.
 - Pro Foto werden Schärfe, Belichtung, Gesichter und ein Ähnlichkeits-Fingerabdruck gemessen. Dazu kommt ein Vorschaubild mit 1600 px.
-- Pro Ordner werden die Fotos gegeneinander bewertet. Serien und Beinahe-Duplikate werden erkannt, und es entsteht eine Rangfolge: die besten und abwechslungsreichsten zuerst.
+- **KI-Bewertung** (CLIP-Bildmodell, läuft komplett auf dem NAS, nichts geht ins Internet):
+  - eine Ästhetik-Note von 1 bis 10 (LAION-Ästhetikmodell),
+  - eine Kategorie wie Landschaft, Menschen, Essen oder Tiere,
+  - ein „Bedeutungs-Fingerabdruck“, mit dem dieselbe Szene auch aus einem anderen Blickwinkel erkannt wird.
+  - Screenshots, Dokumente, Kassenzettel, Fotos von Bildschirmen und Displays (etwa vom Fahrradcomputer) sowie versehentliche Fotos werden erkannt und nach hinten gestellt, aber nie gelöscht.
+- Pro Ordner werden die Fotos gegeneinander bewertet: zur Hälfte technisch (Schärfe, Belichtung, Auflösung), zur Hälfte nach der KI-Ästhetik. Serien und Beinahe-Duplikate werden erkannt, und es entsteht eine Rangfolge: die besten und abwechslungsreichsten zuerst.
 - Alles landet im versteckten Ordner **`Fotos/.collagen`**. **Die Fotos selbst werden nie verändert.**
 - Verschobene oder umbenannte Fotos erkennt der Container am Inhalt und analysiert sie nicht noch einmal. Das ist praktisch, wenn Fotos aus der Handy-Sicherung in Themenordner einsortiert werden.
 - Ein abgebrochener Lauf, etwa durch einen Neustart, macht beim nächsten Mal dort weiter. Zwischenstände erscheinen etwa alle 15 Minuten in Collagen.
 
-**Dauer und Platz:** Mit 3 der 4 Kerne schafft der N100 etwa 4–6 Fotos pro Sekunde. 30.000 Fotos dauern beim ersten Mal also grob 1,5–3 Stunden, danach nur noch Minuten. Die Vorschaubilder brauchen etwa 300 KB pro Foto, bei 30.000 Fotos also rund 9 GB.
+**Dauer und Platz:** Mit 3 der 4 Kerne schaffte der DXP2800 ohne KI knapp 10 Fotos pro Sekunde (25.000 Fotos in etwa 45 Minuten). Mit KI-Bewertung rechne ich mit etwa der halben Geschwindigkeit, also 1,5–2 Stunden beim ersten Mal; danach dauert ein Lauf nur noch Minuten. Die Vorschaubilder brauchen etwa 300 KB pro Foto, bei 30.000 Fotos also rund 9 GB. Das Docker-Image ist mit KI-Modell etwa 1,5 GB groß und braucht im Betrieb rund 1 GB Arbeitsspeicher.
 
 ## 1. Projekt auf das NAS kopieren
 
@@ -34,7 +39,7 @@ Weitere Jahre lassen sich in der Zeile `command` anhängen: `"/fotos", "2025", "
 
 1. UGOS → **Docker** → **Projekt** → **Erstellen**.
 2. Name `collagen-archiv`, Speicherort `docker/collagen/nas`. Die vorhandene `docker-compose.yml` wird übernommen.
-3. **Bereitstellen** bzw. **Starten**. Das erste Bauen lädt etwa 250 MB und dauert ein paar Minuten.
+3. **Bereitstellen** bzw. **Starten**. Das erste Bauen lädt etwa 600 MB (Programmteile und das KI-Modell mit 351 MB) und dauert ein paar Minuten.
 
 Den Fortschritt zeigt **Docker → Container → collagen-archiv → Protokoll**, zum Beispiel:
 
@@ -90,10 +95,14 @@ Danach `sudo systemctl daemon-reload`. Die Freigabe wird beim ersten Zugriff aut
 
 ## Aktualisieren
 
-Neue Collagen-Version nach `docker/collagen` kopieren und in UGOS unter **Docker → Projekt → collagen-archiv** neu erstellen bzw. neu bauen. Wenn sich die Analyse selbst geändert hat, analysiert der Container beim nächsten Lauf alles neu. Das kostet wieder etwa die Zeit des ersten Laufs.
+Neue Collagen-Version nach `docker/collagen` kopieren (vorhandene Dateien ersetzen) und in UGOS unter **Docker → Projekt → collagen-archiv** neu erstellen bzw. neu bauen. Wenn sich die Analyse selbst geändert hat, analysiert der Container beim nächsten Lauf alles neu. Das kostet wieder etwa die Zeit des ersten Laufs.
+
+Kam die KI-Bewertung mit dem Update neu dazu, bewertet der Container die schon analysierten Fotos nur nach. Dafür nimmt er die fertigen Vorschaubilder, die Originale werden nicht noch einmal gelesen. Im Protokoll steht dann zum Beispiel „25094 bekommen die KI-Bewertung“.
 
 ## Gut zu wissen
 
 - Taucht der Ordner `.collagen/vorschau` in der UGREEN-Fotos-App auf, ihn dort von der Indizierung ausnehmen. Oder auf Vorschaubilder verzichten: `"--vorschau", "0"` in `command`. Dann lädt der Laptop die Vorschauen wieder aus den Originalen.
 - Weniger Platz für Vorschaubilder: `"--vorschau", "1024"` (etwa 4 GB für 30.000 Fotos). Für die große Vorschau der Collage nimmt Collagen dann wieder die Originale.
 - Auf dem Laptop lässt sich das Archiv mit der Umgebungsvariable `COLLAGEN_KEIN_ARCHIV=1` abschalten.
+- Ohne KI-Bewertung analysieren (schneller): `"--ohne-ki"` in `command` ergänzen.
+- Modelle und Lizenzen: CLIP ViT-B/32 von OpenAI (MIT-Lizenz) als ONNX-Export des Immich-Projekts; LAION-Ästhetikmodell v1 (MIT-Lizenz).

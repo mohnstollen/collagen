@@ -211,6 +211,10 @@ die Fotos selbst werden nie verändert. Einrichtung: [nas/ANLEITUNG.md](nas/ANLE
   gespeichert neben dem Archiv, gilt also auf jedem Rechner
 - Wird ein Ordner aus der Freigabe geöffnet, übernimmt Collagen Bewertung, Gesichter und
   Vorschaubilder vom NAS: kein Warten auf die Analyse, kaum Datenverkehr über das WLAN
+- **KI-Bewertung** auf dem NAS (CLIP, lokal): Ästhetik-Note 1–10, Kategorie (Landschaft,
+  Menschen, Essen …), Erkennen derselben Szene aus anderem Blickwinkel; Screenshots,
+  Dokumente, Kassenzettel und Fotos von Displays wandern nach hinten. Die Bewertung fließt
+  auch in „Automatisch auswählen“ und die Qualitätshinweise im Fotopool ein
 
 ### Formate (Profile)
 

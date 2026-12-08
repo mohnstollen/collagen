@@ -1,0 +1,15 @@
+KI-Bewertung (nur im Docker-Image auf dem NAS aktiv)
+
+clip_kategorien.npz
+  Text-Embeddings einiger Kategorie-Beschreibungen, berechnet mit dem Textteil von
+  CLIP ViT-B/32 (OpenAI), ONNX-Export des Immich-Projekts
+  (huggingface.co/immich-app/ViT-B-32__openai). CLIP: MIT-Lizenz, Copyright (c) 2021 OpenAI.
+  Erzeugt mit tools/make_clip_categories.py.
+
+aesthetic_vit_b_32.npz
+  Gewichte des LAION-Aesthetics Predictor V1 für ViT-B/32
+  (github.com/LAION-AI/aesthetic-predictor, sa_0_4_vit_b_32_linear.pth), unverändert
+  als NumPy-Datei. MIT-Lizenz, Copyright (c) 2022 LAION AI.
+
+Das CLIP-Bildmodell selbst (351 MB) wird beim Bauen des Docker-Images geladen
+(nas/fetch_model.py, feste Version mit Prüfsumme).

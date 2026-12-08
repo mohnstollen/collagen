@@ -30,7 +30,7 @@ def _score(q: Quality | None) -> float:
 
 
 def _flagged(q: Quality | None) -> bool:
-    return q is not None and (q.blurry or q.dark or q.bright)
+    return q is not None and (q.blurry or q.dark or q.bright or q.junk)
 
 
 def suggested_count(width_mm: float, height_mm: float) -> int:
@@ -133,7 +133,10 @@ def similar_photos(
 
 
 def diverse_order(
-    paths: list[Path], infos: dict[Path, PhotoInfo], ratings: dict[Path, Quality]
+    paths: list[Path],
+    infos: dict[Path, PhotoInfo],
+    ratings: dict[Path, Quality],
+    embeddings: dict | None = None,
 ) -> list[Path]:
     """All of ``paths``, best and most varied first: the first N of the result are a
     good pick of N photos for every N.
@@ -141,7 +144,10 @@ def diverse_order(
     Greedy: each step takes the photo with the best score after penalties for
     looking like (perceptual hash) or being taken shortly before/after a photo
     already chosen. Series members other than the best and flagged photos (blurry,
-    badly exposed) only follow after the rest.
+    badly exposed, screenshots …) only follow after the rest.
+
+    ``embeddings`` (CLIP, unit length) recognise the same scene even when the
+    photos differ in detail, e.g. the cake from two angles.
     """
     import numpy as np
 
@@ -166,6 +172,15 @@ def diverse_order(
     has_time = np.array([infos.get(p) is not None and infos[p].taken is not None for p in paths])
     span = float(times[has_time].max() - times[has_time].min()) if has_time.sum() > 1 else 0.0
     window = min(86400.0, max(120.0, span / 24))  # "same moment" for this folder
+    emb = None
+    if embeddings:
+        dim = len(next(iter(embeddings.values())))
+        emb = np.zeros((n, dim), dtype=np.float32)
+        has_emb = np.zeros(n, dtype=bool)
+        for i, p in enumerate(paths):
+            e = embeddings.get(p)
+            if e is not None:
+                emb[i], has_emb[i] = e, True
     penalty = np.zeros(n)
     left = np.ones(n, dtype=bool)
     order: list[int] = []
@@ -181,6 +196,10 @@ def diverse_order(
         if has_time[k]:
             near = np.clip(1 - np.abs(times - times[k]) / window, 0, 1) * has_time
             penalty = np.maximum(penalty, 20 * near)
+        if emb is not None and has_emb[k]:
+            # cosine 0.82: same kind of picture; 0.95 and more: the same scene
+            scene = np.clip((emb @ emb[k] - 0.82) / 0.13, 0, 1) * has_emb
+            penalty = np.maximum(penalty, 45 * scene)
     return [paths[i] for i in order]
 
 
