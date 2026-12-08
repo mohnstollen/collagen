@@ -210,6 +210,13 @@ die Fotos selbst werden nie verändert. Einrichtung: [nas/ANLEITUNG.md](nas/ANLE
 - **Monat oder Jahr** anklicken: die besten Fotos aus allen Ordnern zusammen, über die Tage
   verteilt (nicht zehn Fotos von derselben Radtour) – passend zu den Kalenderseiten. Der Monat
   kommt aus dem Ordnernamen (`26-10-24 …`) oder dem Aufnahmedatum
+- **Suche im Bild:** oben eingeben, was auf den Fotos zu sehen ist – „Kuchen“, „Hund im Schnee“,
+  „Sonnenuntergang am See“ (Deutsch, Englisch und viele andere Sprachen), im gewählten Ordner,
+  Monat oder Jahr; die passendsten Fotos zuerst, „Treffer: weit / normal / eng“ regelt, wie
+  sicher ein Foto passen muss, die Filter darunter gelten weiter. Spitznamen und seltene Wörter
+  kennt das Modell kaum – dann beschreiben („Trabant Auto“ oder „altes DDR-Auto“ statt „Trabi“).
+  Beim ersten Mal lädt Collagen das Sprachmodell (139 MB, einmalig); gesucht wird lokal auf
+  dem Laptop, nichts geht ins Internet
 - **Filter:** „Beste zeigen“ (Anzahl), **KI-Note ab** (1–10, über alle Ordner vergleichbar),
   Kategorie, **Gesichter** (mit, ohne, Porträt, Gruppe ab 3), Screenshots & Co. und
   Ausgeblendete; darüber steht, wie viele Fotos passen
@@ -259,6 +266,7 @@ Fotoarchiv analysieren (läuft normalerweise im Docker-Container auf dem NAS):
 ~/collagen/collagen.sh archiv analysieren /mnt/nas/Fotos 2026
 ~/collagen/collagen.sh archiv status /mnt/nas/Fotos
 ~/collagen/collagen.sh archiv beste /mnt/nas/Fotos "2026/26-01-11 SchneeHerzoBase" -n 10
+~/collagen/collagen.sh archiv suchen /mnt/nas/Fotos "Kuchen auf dem Tisch" --ordner 2026/26-07
 ```
 
 ## Entwicklung

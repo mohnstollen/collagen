@@ -18,6 +18,8 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=7"]
+# free-text search in the photo archive ("Trabi"); collagen.sh installs it if it can
+suche = ["onnxruntime>=1.17", "tokenizers>=0.15"]
 
 [project.scripts]
 collagen = "collagen.__main__:main"

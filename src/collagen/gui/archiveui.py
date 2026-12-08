@@ -1,15 +1,18 @@
 """Window "Beste Fotos": browse the photo archive analysed on the NAS by year,
 month or folder, best and most varied photos first, filter by AI grade and
-category, and take photos into the collage."""
+category, search for what is on the photos ("Trabi"), and take photos into the
+collage."""
 
 from __future__ import annotations
 
+import threading
 from pathlib import Path
 
-from PySide6.QtCore import QMimeData, QObject, QRunnable, QSize, Qt, QThreadPool, QUrl, Signal
+from PySide6.QtCore import QMimeData, QObject, QRunnable, QSize, Qt, QThreadPool, QTimer, QUrl, Signal
 from PySide6.QtGui import QIcon, QImage, QImageReader, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -19,6 +22,8 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QListWidgetItem,
+    QMessageBox,
+    QProgressDialog,
     QPushButton,
     QSlider,
     QSpinBox,
@@ -29,6 +34,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..core import search
 from ..core.archive import FACE_FILTERS, MONTHS, Archive, Choice, Entry, face_kinds
 
 THUMB = 220
@@ -41,6 +47,11 @@ GRADE_OFF = 30  # slider value meaning "no minimum"; value / 10 = AI grade
 
 class _Loaded(QObject):
     done = Signal(str, QImage)
+
+
+class _Download(QObject):
+    progress = Signal(int, int)
+    finished = Signal(str)  # error message, "" when done
 
 
 class _ThumbJob(QRunnable):
@@ -104,6 +115,12 @@ class ArchiveBrowser(QDialog):
         self._pending: set[str] = set()
         self._entries: list[Entry] = []
         self._cache: dict[str, list[Entry]] = {}  # scope key -> entries (until the next reload)
+        self._emb_cache: dict[str, dict] = {}  # scope key -> {rel: embedding}
+        self._rel_cache: dict[tuple[str, str], dict[str, float]] = {}  # (scope, text) -> {rel: relevance}
+        self._relevance_now: dict[str, float] = {}
+        self._searched = ""  # the search text in effect
+        self._search_problem = ""
+        self._download: _Download | None = None
         self._choice: Choice | None = None
         self._pool = QThreadPool(self)
         self._pool.setMaxThreadCount(4)  # reading over the network: a few at a time
@@ -149,6 +166,38 @@ class ArchiveBrowser(QDialog):
         self.title = QLabel()
         self.title.setStyleSheet("font-weight: bold")
         rl.addWidget(self.title)
+        bar = QHBoxLayout()  # free-text search in what the AI saw on the photos
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Im Bild suchen, z. B. Trabi, Kuchen, Sonnenuntergang am See …")
+        self.search.setClearButtonEnabled(True)
+        self.search.setToolTip("Sucht nach dem, was auf den Fotos zu sehen ist (Deutsch oder Englisch, ein Wort "
+                               "oder ein kurzer Satz) – im gewählten Ordner, Monat oder Jahr. Die passendsten "
+                               "Fotos stehen vorne; die Filter darunter gelten weiter.\n"
+                               "Seltene Wörter und Spitznamen kennt das Modell kaum – dann beschreiben: "
+                               "„Trabant Auto“ oder „altes DDR-Auto“ statt „Trabi“.")
+        self._search_timer = QTimer(self)
+        self._search_timer.setSingleShot(True)
+        self._search_timer.setInterval(600)
+        self._search_timer.timeout.connect(self._search_now)
+        self.search.textChanged.connect(lambda _t: self._search_timer.start())
+        self.search.returnPressed.connect(self._search_now)
+        bar.addWidget(self.search, 1)
+        bar.addWidget(QLabel("Treffer"))
+        self.strict = QComboBox()
+        for key, label, _t in search.LEVELS:
+            self.strict.addItem(label.split(" – ")[0], key)
+            self.strict.setItemData(self.strict.count() - 1, label, Qt.ItemDataRole.ToolTipRole)
+        self.strict.setCurrentIndex(self.strict.findData(search.DEFAULT_LEVEL))
+        self.strict.setToolTip("Wie sicher ein Foto passen muss")
+        self.strict.currentIndexChanged.connect(lambda _i: self._fill() if self._searched else None)
+        bar.addWidget(self.strict)
+        self.search_dl = QPushButton(f"Suchmodell laden ({search.DOWNLOAD_SIZE / 1e6:.0f} MB)")
+        self.search_dl.setToolTip("Einmalig: das mehrsprachige Sprachmodell für die Suche (Apache-2.0) "
+                                  "aus dem Internet laden")
+        self.search_dl.clicked.connect(self._download_model)
+        self.search_dl.hide()
+        bar.addWidget(self.search_dl)
+        rl.addLayout(bar)
         bar = QHBoxLayout()
         bar.addWidget(QLabel("Beste zeigen"))
         self.count = QSpinBox()
@@ -207,8 +256,8 @@ class ArchiveBrowser(QDialog):
         self.grid.itemSelectionChanged.connect(self._update_buttons)
         rl.addWidget(self.grid, 1)
         hint = QLabel("Reihenfolge: beste und abwechslungsreichste zuerst, eigene Favoriten ganz vorne; bei einem "
-                      "Monat oder Jahr über alle Ordner verteilt. Fotos auf den Fotopool oder die Collage ziehen – "
-                      "oder doppelklicken.")
+                      "Monat oder Jahr über alle Ordner verteilt; bei einer Suche die passendsten zuerst. Fotos auf "
+                      "den Fotopool oder die Collage ziehen – oder doppelklicken.")
         hint.setWordWrap(True)
         hint.setStyleSheet("color: palette(placeholder-text)")
         rl.addWidget(hint)
@@ -245,6 +294,8 @@ class ArchiveBrowser(QDialog):
         if force:
             self.archive.refresh(force=True)
         self._cache.clear()
+        self._emb_cache.clear()
+        self._rel_cache.clear()
         current = self.current_scope()
         folders = self.archive.folders()
         any_ai = any(f.rated for f in folders)
@@ -430,11 +481,20 @@ class ArchiveBrowser(QDialog):
             self._entries = []
             self._update_buttons()
             return
+        relevance = self._relevance(key)
+        if self._searched and relevance is None:  # the search cannot run: say why instead of showing all
+            self._choice = None
+            self._entries = []
+            self.summary.setText(self._search_problem)
+            self._update_buttons()
+            return
+        self._relevance_now = relevance or {}
         ch = self.archive.choose(
             self._scope_entries(), self.count.value(), min_grade=self.min_grade(),
             tag=self.tag.currentData() or "", faces=self.faces.currentData() or "",
             show_junk=self.show_junk.isChecked(),
-            show_hidden=self.show_hidden.isChecked(), across=not key.startswith("f:"))
+            show_hidden=self.show_hidden.isChecked(), across=not key.startswith("f:"),
+            relevance=relevance, min_relevance=search.level_threshold(self.strict.currentData()))
         self._choice = ch
         self._entries = ch.entries
         for e in ch.entries:
@@ -455,6 +515,21 @@ class ArchiveBrowser(QDialog):
         shown = len(ch.entries)
         if ch.total == 0:
             return "Keine analysierten Fotos."
+        if self._searched:
+            q = f"„{self._searched}“"
+            if shown == 0:
+                text = f"Nichts gefunden zu {q}."
+                if self.strict.currentData() != search.LEVELS[0][0]:
+                    text += " Vielleicht mit Treffer „Weit“ – oder anders beschreiben, z. B. ein ganzer Satz."
+            elif shown < ch.matching:
+                text = f"{ch.matching} Treffer zu {q}, zeigt die {shown} passendsten."
+            else:
+                text = f"{shown} Treffer zu {q}, die passendsten zuerst."
+            if ch.unsearched:
+                text += f" {ch.unsearched} Fotos ohne KI-Daten wurden nicht durchsucht."
+            if ch.unrated:
+                text += f" {ch.unrated} noch ohne KI-Note sind ausgeblendet."
+            return text
         if shown == 0:
             text = f"Keine Fotos passen zu den Filtern ({ch.total} insgesamt)."
         elif shown < ch.matching:
@@ -495,6 +570,11 @@ class ArchiveBrowser(QDialog):
             tip.append(f"{e.taken:%d.%m.%Y %H:%M}")
         if e.hints:
             tip.append(e.hints)
+        r = self._relevance_now.get(e.rel)
+        if r is not None and self._searched:
+            fit = ("passt sehr gut" if r >= search.level_threshold("eng") else
+                   "passt gut" if r >= search.level_threshold("normal") else "passt vielleicht")
+            tip.append(f"Suche „{self._searched}“: {fit}")
         if mark > 0:
             tip.append("★ Favorit")
         elif mark < 0:
@@ -516,6 +596,102 @@ class ArchiveBrowser(QDialog):
         item = self._items.get(rel)
         if item is not None:
             item.setIcon(QIcon(QPixmap.fromImage(img)))
+
+    # ------------------------------------------------------------------ search
+    def _search_now(self) -> None:
+        self._search_timer.stop()
+        text = " ".join(self.search.text().split())
+        if text != self._searched:
+            self._searched = text
+            self._fill()
+
+    def _relevance(self, key: str) -> dict[str, float] | None:
+        """Relevance of the photos in the scope for the search text, or None
+        (no search, or it cannot run: :attr:`_search_problem` says why)."""
+        self._search_problem = ""
+        if not self._searched:
+            self.search_dl.hide()
+            return None
+        missing = search.missing_packages()
+        if missing:
+            self._search_problem = (f"Für die Suche fehlen Python-Pakete ({', '.join(missing)}). Collagen einmal "
+                                    "über collagen.sh neu starten – dann werden sie installiert.")
+            return None
+        if not search.model_ready():
+            self.search_dl.show()
+            self._search_problem = (f"Für die Suche wird einmalig ein Sprachmodell gebraucht "
+                                    f"({search.DOWNLOAD_SIZE / 1e6:.0f} MB): Knopf „Suchmodell laden“.")
+            return None
+        self.search_dl.hide()
+        emb = self._emb_cache.get(key)
+        if emb is None:
+            item = self.tree.currentItem()
+            emb = self._emb_cache[key] = self.archive.embeddings(item.data(0, ROLE_FOLDERS) or [] if item else [])
+        if not emb:
+            if not self.archive.has_embeddings():
+                self._search_problem = ("Die Suche braucht den neuen Stand des NAS-Programms: dort einmal „Neu "
+                                        "bereitstellen“ (siehe nas/ANLEITUNG.md). Die KI-Daten erscheinen dann mit "
+                                        "dem nächsten Zwischenstand, ohne neue Analyse.")
+            else:
+                self._search_problem = "Für diese Fotos hat das NAS noch keine KI-Daten – die KI-Bewertung läuft noch."
+            return None
+        ck = (key, self._searched)
+        if ck not in self._rel_cache:
+            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+            try:
+                encoder = search.get_encoder()  # about a second the first time
+                self._rel_cache[ck] = search.relevance(encoder, self._searched, emb)
+            except Exception as ex:  # damaged model file, onnxruntime trouble, …
+                self._search_problem = f"Die Suche funktioniert gerade nicht: {ex}"
+                return None
+            finally:
+                QApplication.restoreOverrideCursor()
+        return self._rel_cache[ck]
+
+    def _download_model(self) -> None:
+        if self._download is not None:
+            return
+        dlg = QProgressDialog("Suchmodell wird geladen …", "Abbrechen", 0, 1000, self)
+        dlg.setWindowTitle("Suchmodell")
+        dlg.setWindowModality(Qt.WindowModality.WindowModal)
+        dlg.setMinimumDuration(0)
+        dlg.setValue(0)
+        sig = self._download = _Download(self)
+        cancel = threading.Event()
+        dlg.canceled.connect(cancel.set)
+
+        def progress(done: int, total: int) -> None:
+            dlg.setValue(int(1000 * done / max(total, 1)))
+            dlg.setLabelText(f"Suchmodell wird geladen … {done / 1e6:.0f} von {total / 1e6:.0f} MB")
+
+        def finished(error: str) -> None:
+            self._download = None
+            dlg.reset()
+            dlg.close()
+            if error == "abgebrochen":
+                return
+            if error:
+                QMessageBox.warning(self, "Suchmodell", f"Das Suchmodell ließ sich nicht laden:\n{error}")
+                return
+            self._fill()
+
+        sig.progress.connect(progress)
+        sig.finished.connect(finished)
+
+        def work() -> None:
+            try:
+                search.download(progress=sig.progress.emit, cancelled=cancel.is_set)
+                msg = ""
+            except search.DownloadCancelled:
+                msg = "abgebrochen"
+            except Exception as ex:  # network, disk full, checksum
+                msg = str(ex) or type(ex).__name__
+            try:
+                sig.finished.emit(msg)
+            except RuntimeError:  # window closed meanwhile
+                pass
+
+        threading.Thread(target=work, daemon=True, name="suchmodell").start()
 
     # ------------------------------------------------------------------ actions
     def _update_buttons(self) -> None:

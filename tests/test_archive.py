@@ -10,7 +10,7 @@ import pytest
 from conftest import make_photo
 
 from collagen.core import archive as arc
-from collagen.core.archive import ArchiveAnalyzer, content_id, find_root, lookup, open_archive
+from collagen.core.archive import ArchiveAnalyzer, content_id, find_root, lookup, open_archive, rel_key
 
 
 @pytest.fixture(autouse=True)
@@ -278,13 +278,12 @@ def test_ai_rating_added_to_existing_archive(tmp_path, fake_ai):
     # the laptop sees the rating in the metrics (and so in its own assessment)
     m = arch.entry(shot).metrics
     assert m.junk == pytest.approx(0.9) and m.tag == "Screenshot"
-    # embeddings stay on the NAS
-    import sqlite3
-
-    db = sqlite3.connect(root / ".collagen" / "archiv.sqlite")
-    assert db.execute("SELECT COUNT(*) FROM ai WHERE emb IS NOT NULL").fetchone()[0] == 0
-    db = sqlite3.connect(root / ".collagen" / "arbeit.sqlite")
-    assert db.execute("SELECT COUNT(*) FROM ai WHERE emb IS NOT NULL").fetchone()[0] == 10
+    # the embeddings are published too: the laptop searches with them
+    assert arch.has_embeddings()
+    emb = arch.embeddings(["2026/26-01-11 SchneeHerzoBase", "2026/26-01-13 Schneematsch Würzburg"])
+    assert len(emb) == 10 and all(v.shape == (512,) for v in emb.values())
+    assert abs(float(emb[rel_key(root, shot)] @ emb[rel_key(root, shot)]) - 1) < 1e-3
+    assert arch.embeddings(["2025"]) == {}
 
 
 def test_new_photos_get_ai_rating_in_the_same_pass(tmp_path, fake_ai):

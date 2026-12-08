@@ -13,3 +13,12 @@ aesthetic_vit_b_32.npz
 
 Das CLIP-Bildmodell selbst (351 MB) wird beim Bauen des Docker-Images geladen
 (nas/fetch_model.py, feste Version mit Prüfsumme).
+
+Suche im Fotoarchiv (auf dem Laptop)
+
+Das Sprachmodell wird beim ersten Suchen geladen (core/search.py, feste Version mit
+Prüfsummen) nach ~/.cache/collagen/modelle:
+  sentence-transformers/clip-ViT-B-32-multilingual-v1 (huggingface.co), Apache-2.0-Lizenz,
+  Copyright Nils Reimers / UKP Lab: mehrsprachiges DistilBERT, trainiert auf den Textteil von
+  CLIP ViT-B/32 – passt deshalb zu den Bild-Embeddings vom NAS. Verwendet werden die
+  8-Bit-ONNX-Fassung des Modells, der Tokenizer und die Projektionsschicht (2_Dense).

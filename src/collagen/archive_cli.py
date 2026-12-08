@@ -3,6 +3,7 @@
     collagen archiv analysieren /fotos 2026 --wiederholen 6h
     collagen archiv status /fotos
     collagen archiv beste /fotos "2026/26-01-11 SchneeHerzoBase" -n 10
+    collagen archiv suchen /fotos "Trabi" --ordner 2026/26-07
 """
 
 from __future__ import annotations
@@ -50,6 +51,13 @@ def build_parser() -> argparse.ArgumentParser:
     b.add_argument("wurzel", type=Path)
     b.add_argument("ordner", help="Ordner relativ zur Wurzel, z. B. \"2026/26-01-11 SchneeHerzoBase\"")
     b.add_argument("-n", type=int, default=12)
+
+    q = sub.add_parser("suchen", help="Fotos nach Bildinhalt suchen (lädt einmalig ein Sprachmodell)")
+    q.add_argument("wurzel", type=Path)
+    q.add_argument("text", help="was auf den Fotos zu sehen ist, z. B. \"Trabi\" oder \"Kuchen auf dem Tisch\"")
+    q.add_argument("--ordner", default="", help="nur Ordner, die so beginnen, z. B. 2026 oder 2026/26-07")
+    q.add_argument("--treffer", choices=["weit", "normal", "eng"], default="normal")
+    q.add_argument("-n", type=int, default=20)
     return p
 
 
@@ -141,6 +149,34 @@ def best(args) -> int:
     return 0
 
 
+def find(args) -> int:
+    from .core import search
+    from .core.archive import open_archive
+
+    missing = search.missing_packages()
+    if missing:
+        print(f"Für die Suche fehlen Python-Pakete: {', '.join(missing)}", file=sys.stderr)
+        return 2
+    if not search.model_ready():
+        print(f"Lade einmalig das Suchmodell ({search.DOWNLOAD_SIZE / 1e6:.0f} MB) …", file=sys.stderr)
+        search.download()
+    a = open_archive(args.wurzel.resolve())
+    prefix = args.ordner.strip("/")
+    folders = [f.folder for f in a.folders() if f.folder.startswith(prefix)]
+    emb = a.embeddings(folders)
+    if not emb:
+        print("Keine KI-Daten zum Durchsuchen (NAS-Programm aktualisieren oder KI-Bewertung abwarten).",
+              file=sys.stderr)
+        return 1
+    rel = search.relevance(search.get_encoder(), args.text, emb)
+    ch = a.choose(a.entries_in(folders), args.n, show_hidden=True, relevance=rel,
+                  min_relevance=search.level_threshold(args.treffer))
+    for e in ch.entries:
+        print(f"{rel[e.rel] * 1000:5.0f}  {e.rel}")
+    print(f"{ch.matching} Treffer in {len(emb)} Fotos", file=sys.stderr)
+    return 0 if ch.entries else 1
+
+
 def main(argv: list[str]) -> int:
     args = build_parser().parse_args(argv)
-    return {"analysieren": analyse, "status": status, "beste": best}[args.cmd](args)
+    return {"analysieren": analyse, "status": status, "beste": best, "suchen": find}[args.cmd](args)

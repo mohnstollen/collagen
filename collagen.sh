@@ -19,7 +19,10 @@ if [ ! -x "$VENV/bin/python" ]; then
 fi
 if [ ! -f "$STAMP" ]; then
   "$VENV/bin/python" -m pip install --quiet --upgrade pip
-  "$VENV/bin/python" -m pip install --quiet -e "$DIR"
+  # mit Suche im Fotoarchiv; gibt es deren Pakete für diese Python-Version nicht, ohne sie
+  if ! "$VENV/bin/python" -m pip install --quiet -e "$DIR[suche]" 2>/dev/null; then
+    "$VENV/bin/python" -m pip install --quiet -e "$DIR"
+  fi
   rm -f "$VENV"/.installiert-*
   touch "$STAMP"
 fi

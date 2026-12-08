@@ -35,6 +35,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
+import numpy as np
 from PIL import Image
 
 from .analysis import ANALYSIS_VERSION, ANALYSIS_SIZE, Metrics, Quality, assess, measure
@@ -494,10 +495,8 @@ class ArchiveAnalyzer:
             pass
         dst = sqlite3.connect(str(tmp))
         self.db.backup(dst)
-        dst.execute("PRAGMA journal_mode=DELETE")
-        dst.execute("UPDATE ai SET emb = NULL")  # embeddings are only needed on the NAS
+        dst.execute("PRAGMA journal_mode=DELETE")  # embeddings stay: the laptop searches with them (1 KB a photo)
         dst.commit()
-        dst.execute("VACUUM")
         dst.execute("INSERT OR REPLACE INTO meta VALUES ('published', ?)", (_iso(datetime.now()),))
         dst.commit()
         dst.close()
@@ -646,6 +645,7 @@ class Choice:
     matching: int  # photos passing the filters
     total: int  # photos in the folders
     unrated: int = 0  # left out by the minimum grade because they have no AI rating
+    unsearched: int = 0  # left out by a search because the NAS has no embedding for them
     tags: dict = field(default_factory=dict)  # category -> count (in the folders)
     faces: dict = field(default_factory=dict)  # face filter key -> count (in the folders)
 
@@ -811,6 +811,8 @@ class Archive:
         show_junk: bool = False,
         show_hidden: bool = False,
         across: bool = False,
+        relevance: dict[str, float] | None = None,
+        min_relevance: float = 0.0,
     ) -> Choice:
         """Filter ``entries`` (of one or several folders) and pick the ``n`` to show.
 
@@ -822,6 +824,10 @@ class Archive:
         - ``across``: entries of several folders; they are ranked against each
           other (best and most varied, spread over the days), otherwise the
           folder's own order from the NAS is kept.
+        - ``relevance``: a free-text search ({rel: relevance}, see
+          :mod:`.search`): only photos with at least ``min_relevance``, the most
+          relevant first. Screenshots & co. are not left out then: the search
+          says what is wanted.
         """
         fav = self.favourites()
         tags: dict[str, int] = {}
@@ -833,17 +839,24 @@ class Archive:
             kinds = kinds_of[e.rel] = face_kinds(e.metrics)
             for k in kinds or ():
                 face_counts[k] = face_counts.get(k, 0) + 1
-        keep, unrated = [], 0
+        keep, unrated, unsearched = [], 0, 0
         for e in entries:
             mark = fav.get(e.rel, 0)
             if mark < 0 and not show_hidden:
                 continue
+            if relevance is not None:
+                r = relevance.get(e.rel)
+                if r is None:
+                    unsearched += 1
+                    continue
+                if r < min_relevance:
+                    continue
             if tag and e.tag != tag:
                 continue
             if faces and faces not in (kinds_of[e.rel] or ()):
                 continue
             if mark <= 0:
-                if not show_junk and (e.junk or 0.0) >= 0.5:
+                if not show_junk and relevance is None and (e.junk or 0.0) >= 0.5:
                     continue
                 if min_grade is not None:
                     if e.aesthetic is None:
@@ -852,6 +865,10 @@ class Archive:
                     if e.aesthetic < min_grade:
                         continue
             keep.append(e)
+        tags = dict(sorted(tags.items(), key=lambda kv: -kv[1]))
+        if relevance is not None:
+            keep.sort(key=lambda e: -relevance[e.rel])
+            return Choice(keep[:n], len(keep), len(entries), unrated, unsearched, tags, face_counts)
         favs = [e for e in keep if fav.get(e.rel, 0) > 0]
         rest = [e for e in keep if fav.get(e.rel, 0) <= 0]
         need = max(0, n - len(favs))
@@ -859,8 +876,29 @@ class Archive:
             rest = _rank_across(rest, need)
         else:
             rest = rest[:need]
-        return Choice((favs + rest)[:max(n, len(favs))], len(keep), len(entries), unrated,
-                      dict(sorted(tags.items(), key=lambda kv: -kv[1])), face_counts)
+        return Choice((favs + rest)[:max(n, len(favs))], len(keep), len(entries), unrated, unsearched, tags,
+                      face_counts)
+
+    def embeddings(self, folders: list[str]) -> dict[str, np.ndarray]:
+        """{rel: CLIP embedding} of the photos in ``folders`` (for the search).
+        Empty if the NAS publishes none (older version) or has not rated them yet."""
+        from .ai import AI_VERSION, from_blob
+
+        out = {}
+        for i in range(0, len(folders), 200):
+            part = folders[i:i + 200]
+            rows = self._query(
+                "SELECT f.rel, a.emb FROM files f JOIN ai a ON a.id = f.id "
+                f"WHERE a.version = ? AND a.emb IS NOT NULL AND f.folder IN ({','.join('?' * len(part))})",
+                (AI_VERSION, *part))
+            for rel, blob in rows:
+                e = from_blob(blob)
+                if e is not None and e.shape == (512,):
+                    out[rel] = e
+        return out
+
+    def has_embeddings(self) -> bool:
+        return bool(self._query("SELECT 1 FROM ai WHERE emb IS NOT NULL LIMIT 1"))
 
     def entries_in(self, folders: list[str]) -> list[Entry]:
         out: list[Entry] = []

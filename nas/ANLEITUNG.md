@@ -97,6 +97,8 @@ Danach `sudo systemctl daemon-reload`. Die Freigabe wird beim ersten Zugriff aut
 
 Neue Collagen-Version nach `docker/collagen` kopieren (vorhandene Dateien ersetzen) und in UGOS unter **Docker → Projekt → collagen-archiv** auf **Neu bereitstellen** klicken. Die Zeile `pull_policy: build` in der Compose-Datei sorgt dafür, dass dabei neu gebaut wird. Ob die neue Version läuft, zeigt die erste Zeile im Protokoll des Containers („Analyse startet: … mit KI-Bewertung“). Wenn sich die Analyse selbst geändert hat, analysiert der Container beim nächsten Lauf alles neu. Das kostet wieder etwa die Zeit des ersten Laufs.
 
+Mit der Version, die die **Suche im Bild** mitbringt, veröffentlicht der Container zusätzlich die „Bedeutungs-Fingerabdrücke“ der KI (etwa 1 KB pro Foto, bei 25.000 Fotos rund 25 MB im Archiv). Neu analysiert wird dafür nichts: Nach „Neu bereitstellen“ sind sie mit dem nächsten Zwischenstand da – spätestens nach dem ersten Lauf, sonst nach 15 Minuten. Bis dahin meldet Collagen bei einer Suche, dass das NAS-Programm aktualisiert werden muss.
+
 Kam die KI-Bewertung mit dem Update neu dazu, bewertet der Container die schon analysierten Fotos nur nach. Dafür nimmt er die fertigen Vorschaubilder, die Originale werden nicht noch einmal gelesen. Im Protokoll steht dann zum Beispiel „25094 bekommen die KI-Bewertung“.
 
 ## Gut zu wissen
@@ -106,3 +108,4 @@ Kam die KI-Bewertung mit dem Update neu dazu, bewertet der Container die schon a
 - Auf dem Laptop lässt sich das Archiv mit der Umgebungsvariable `COLLAGEN_KEIN_ARCHIV=1` abschalten.
 - Ohne KI-Bewertung analysieren (schneller): `"--ohne-ki"` in `command` ergänzen.
 - Modelle und Lizenzen: CLIP ViT-B/32 von OpenAI (MIT-Lizenz) als ONNX-Export des Immich-Projekts; LAION-Ästhetikmodell v1 (MIT-Lizenz).
+- Die Suche im Bild läuft auf dem Laptop: Das Sprachmodell (139 MB, mehrsprachiges CLIP von sentence-transformers, Apache-2.0) lädt Collagen beim ersten Suchen einmalig herunter. Das NAS braucht dafür nichts zusätzlich.

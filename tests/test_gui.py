@@ -853,6 +853,7 @@ def test_archive_browser_best_photos_into_pool(app, win, tmp_path, monkeypatch):
     from collagen.core import archive as arc
     from collagen.core.archive import ArchiveAnalyzer
 
+    monkeypatch.setenv("COLLAGEN_MODELLE", str(tmp_path / "keine-modelle"))  # no real AI: plain colours are "junk"
     arc.forget_archives()
     root = tmp_path / "Fotos"
     for folder, n in (("2026/26-01-11 SchneeHerzoBase", 7), ("2026/26-07-02 Ostsee", 4)):
@@ -922,5 +923,92 @@ def test_archive_browser_best_photos_into_pool(app, win, tmp_path, monkeypatch):
     monkeypatch.setattr(proxies, "load_proxy", lambda *_a, **_k: pytest.fail("original decoded"))
     img = proxies.build_proxy(folder / "IMG_4.jpg", 320)
     assert max(img.size) == 320
+    b.close()
+    arc.forget_archives()
+
+
+def test_archive_browser_search(app, tmp_path, monkeypatch):
+    """Free-text search: asks for the model once, then finds by what is on the photo,
+    most relevant first, combined with the other filters."""
+    import numpy as np
+    from conftest import make_photo
+    from test_archive import FakeRater
+
+    from collagen.core import ai, search
+    from collagen.core import archive as arc
+    from collagen.core.archive import ArchiveAnalyzer, open_archive
+    from collagen.gui.archiveui import ArchiveBrowser
+
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.setenv("COLLAGEN_MODELLE", str(tmp_path / "modelle"))
+    arc.forget_archives()
+    root = tmp_path / "Fotos"
+    d = root / "2026" / "26-10-03 Herbst"
+    d.mkdir(parents=True)
+    colours = [(200, 40, 40), (40, 200, 40), (40, 40, 200), (190, 60, 50), (120, 120, 120)]
+    for i, c in enumerate(colours):
+        make_photo(d / f"IMG_{i}.jpg", (1600, 1200), c, date=f"2026:10:03 1{i}:00:00")
+    monkeypatch.setattr(ai, "available", lambda: True)
+    monkeypatch.setattr(ai, "get_rater", lambda: FakeRater())
+    an = ArchiveAnalyzer(root, ["2026"], workers=2, log=lambda _m: None)
+    an.run()
+    an.close()
+    arch = open_archive(root)
+    emb = arch.embeddings(["2026/26-10-03 Herbst"])
+
+    class Encoder:
+        """'rot' points like the red photo; the neutral text like the grey one."""
+        neutral = emb["2026/26-10-03 Herbst/IMG_4.jpg"]
+
+        def query(self, text):
+            return emb["2026/26-10-03 Herbst/IMG_0.jpg"] if "rot" in text else emb["2026/26-10-03 Herbst/IMG_2.jpg"]
+
+    ready = {"ok": False}
+    monkeypatch.setattr(search, "missing_packages", lambda: [])
+    monkeypatch.setattr(search, "model_ready", lambda folder=None: ready["ok"])
+    monkeypatch.setattr(search, "get_encoder", lambda: Encoder())
+
+    def fake_download(progress=None, cancelled=None):
+        progress(50, 100)
+        progress(100, 100)
+        ready["ok"] = True
+
+    monkeypatch.setattr(search, "download", fake_download)
+
+    b = ArchiveBrowser(arch)
+    b.show()
+    wait(app, lambda: b.isVisible())
+    assert b.grid.count() == 5
+    b.search.setText("rote Blätter")
+    b.search.returnPressed.emit()
+    assert b.grid.count() == 0 and "Suchmodell laden" in b.summary.text()
+    assert b.search_dl.isVisibleTo(b)
+    b.search_dl.click()
+    wait(app, lambda: b._download is None and b.grid.count() > 0)
+    assert not b.search_dl.isVisibleTo(b)
+    rels = [e.rel.rsplit("/", 1)[1] for e in b._entries]
+    assert rels[0] == "IMG_0.jpg" and "IMG_3.jpg" in rels  # the red and the reddish one
+    assert "IMG_2.jpg" not in rels and "IMG_4.jpg" not in rels
+    assert "Treffer zu „rote Blätter“" in b.summary.text()
+    assert "Suche „rote Blätter“: passt" in b.grid.item(0).toolTip()
+    # stricter: the reddish one may drop out, never the red one
+    b.strict.setCurrentIndex(b.strict.findData("eng"))
+    assert b._entries and b._entries[0].rel.endswith("IMG_0.jpg")
+    # combined with other filters: hidden photos stay hidden
+    arch.set_favourite(b._entries[0].rel, -1)
+    b._fill()
+    assert all(not e.rel.endswith("IMG_0.jpg") for e in b._entries)
+    # clearing the search shows the best photos again
+    b.search.clear()
+    b.search.returnPressed.emit()
+    assert b.grid.count() == 4 and "Treffer" not in b.summary.text()
+
+    # an archive from an older NAS version: no embeddings, the window says what to do
+    monkeypatch.setattr(arch, "embeddings", lambda folders: {})
+    monkeypatch.setattr(arch, "has_embeddings", lambda: False)
+    b.reload()
+    b.search.setText("rot")
+    b.search.returnPressed.emit()
+    assert b.grid.count() == 0 and "Neu bereitstellen" in b.summary.text()
     b.close()
     arc.forget_archives()
