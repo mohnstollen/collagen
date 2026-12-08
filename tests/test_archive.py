@@ -442,3 +442,37 @@ def test_choose_across_folders_spreads_over_days(tmp_path):
     assert [e.rel for e in ch.entries] == ["26-10-03 Tour/0.jpg", "26-10-20 Nebel/1.jpg"]
     # within one folder the NAS order is kept
     assert [e.rel for e in arch.choose(tour, 2).entries] == ["26-10-03 Tour/0.jpg", "26-10-03 Tour/1.jpg"]
+
+
+
+def test_face_filters(tmp_path):
+    from collagen.core.archive import face_kinds
+
+    root = _tree(tmp_path / "Fotos")
+    _run(root)
+    arch = open_archive(root)
+
+    def with_faces(rel, faces):
+        e = _entry(rel, 6.0)
+        e.metrics.faces = faces
+        return e
+
+    portrait = with_faces("a/portrait.jpg", [[0.3, 0.2, 0.3, 0.35, 0.95]])
+    group = with_faces("a/gruppe.jpg", [[0.1 * i, 0.3, 0.06, 0.08, 0.9] for i in range(4)])
+    far = with_faces("a/weit.jpg", [[0.5, 0.5, 0.025, 0.03, 0.9]])  # a stranger far behind
+    landscape = with_faces("a/land.jpg", [])
+    es = [portrait, group, far, landscape]
+    assert face_kinds(portrait.metrics) == {"", "mit", "portraet"}
+    assert face_kinds(group.metrics) == {"", "mit", "gruppe"}
+    assert face_kinds(far.metrics) == {""}  # neither "with faces" nor "without"
+    assert face_kinds(None) is None
+
+    def rels(**kw):
+        return [e.rel for e in arch.choose(es, 10, **kw).entries]
+
+    assert rels(faces="mit") == ["a/portrait.jpg", "a/gruppe.jpg"]
+    assert rels(faces="ohne") == ["a/land.jpg"]
+    assert rels(faces="portraet") == ["a/portrait.jpg"]
+    assert rels(faces="gruppe") == ["a/gruppe.jpg"]
+    ch = arch.choose(es, 10)
+    assert ch.faces == {"": 4, "mit": 2, "ohne": 1, "portraet": 1, "gruppe": 1}

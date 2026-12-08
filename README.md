@@ -211,7 +211,8 @@ die Fotos selbst werden nie verändert. Einrichtung: [nas/ANLEITUNG.md](nas/ANLE
   verteilt (nicht zehn Fotos von derselben Radtour) – passend zu den Kalenderseiten. Der Monat
   kommt aus dem Ordnernamen (`26-10-24 …`) oder dem Aufnahmedatum
 - **Filter:** „Beste zeigen“ (Anzahl), **KI-Note ab** (1–10, über alle Ordner vergleichbar),
-  Kategorie, Screenshots & Co. und Ausgeblendete; darüber steht, wie viele Fotos passen
+  Kategorie, **Gesichter** (mit, ohne, Porträt, Gruppe ab 3), Screenshots & Co. und
+  Ausgeblendete; darüber steht, wie viele Fotos passen
 - Unter jedem Foto stehen KI-Note und Kategorie (⚠ bei Screenshot, Display …); Ordner, die noch
   nicht mit KI bewertet sind, erscheinen grau
 - **★ Favorit** (F) steht immer vorne, **Ausblenden** (H) wird nicht mehr vorgeschlagen –

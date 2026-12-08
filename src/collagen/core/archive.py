@@ -608,6 +608,36 @@ def folder_month(folder: str, first: datetime | None = None) -> tuple[int, int] 
     return None
 
 
+# face filter: (key, label); sizes are fractions of the photo area
+FACE_FILTERS = [
+    ("", "Alle Fotos"),
+    ("mit", "mit Gesichtern"),
+    ("ohne", "ohne Gesichter"),
+    ("portraet", "Porträt (großes Gesicht)"),
+    ("gruppe", "Gruppe (ab 3 Gesichtern)"),
+]
+FACE_VISIBLE = 0.0015  # about 4 % × 4 %: a face one notices, not a stranger far behind
+FACE_PORTRAIT = 0.03  # about 17 % × 17 %
+
+
+def face_kinds(m: Metrics | None) -> set[str] | None:
+    """Which face filters a photo passes (None if it has not been analysed)."""
+    if m is None:
+        return None
+    areas = [f[2] * f[3] for f in (m.faces or [])]
+    visible = [a for a in areas if a >= FACE_VISIBLE]
+    kinds = {""}
+    if visible:
+        kinds.add("mit")
+    if not areas:
+        kinds.add("ohne")
+    if visible and max(visible) >= FACE_PORTRAIT and len(visible) <= 2:
+        kinds.add("portraet")
+    if len(visible) >= 3:
+        kinds.add("gruppe")
+    return kinds
+
+
 @dataclass
 class Choice:
     """Result of :meth:`Archive.choose`."""
@@ -617,6 +647,7 @@ class Choice:
     total: int  # photos in the folders
     unrated: int = 0  # left out by the minimum grade because they have no AI rating
     tags: dict = field(default_factory=dict)  # category -> count (in the folders)
+    faces: dict = field(default_factory=dict)  # face filter key -> count (in the folders)
 
 
 class Archive:
@@ -776,6 +807,7 @@ class Archive:
         n: int,
         min_grade: float | None = None,
         tag: str = "",
+        faces: str = "",
         show_junk: bool = False,
         show_hidden: bool = False,
         across: bool = False,
@@ -784,6 +816,7 @@ class Archive:
 
         - ``min_grade``: only photos with an AI grade (1..10) at least this high
         - ``tag``: only this AI category
+        - ``faces``: a key of :data:`FACE_FILTERS` (with faces, without, portrait, group)
         - screenshots, documents & co. and hidden photos only on request
         - favourites always come first (and are not dropped by the grade)
         - ``across``: entries of several folders; they are ranked against each
@@ -792,15 +825,22 @@ class Archive:
         """
         fav = self.favourites()
         tags: dict[str, int] = {}
+        face_counts: dict[str, int] = {}
+        kinds_of: dict[str, set[str] | None] = {}
         for e in entries:
             if e.tag:
                 tags[e.tag] = tags.get(e.tag, 0) + 1
+            kinds = kinds_of[e.rel] = face_kinds(e.metrics)
+            for k in kinds or ():
+                face_counts[k] = face_counts.get(k, 0) + 1
         keep, unrated = [], 0
         for e in entries:
             mark = fav.get(e.rel, 0)
             if mark < 0 and not show_hidden:
                 continue
             if tag and e.tag != tag:
+                continue
+            if faces and faces not in (kinds_of[e.rel] or ()):
                 continue
             if mark <= 0:
                 if not show_junk and (e.junk or 0.0) >= 0.5:
@@ -820,7 +860,7 @@ class Archive:
         else:
             rest = rest[:need]
         return Choice((favs + rest)[:max(n, len(favs))], len(keep), len(entries), unrated,
-                      dict(sorted(tags.items(), key=lambda kv: -kv[1])))
+                      dict(sorted(tags.items(), key=lambda kv: -kv[1])), face_counts)
 
     def entries_in(self, folders: list[str]) -> list[Entry]:
         out: list[Entry] = []

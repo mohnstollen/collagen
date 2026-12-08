@@ -884,6 +884,11 @@ def test_archive_browser_best_photos_into_pool(app, win, tmp_path, monkeypatch):
     b.count.setValue(3)
     assert b.grid.count() == 3
     assert b.summary.text() == "Zeigt die besten 3 von 7 Fotos."
+    # face filter: the synthetic photos have no faces
+    assert b.faces.itemText(2) == "ohne Gesichter (7)"
+    b.faces.setCurrentIndex(1)
+    assert b.grid.count() == 0 and b.summary.text().startswith("Keine Fotos passen")
+    b.faces.setCurrentIndex(0)
     # a month or the whole year: ranked across all its folders
     b.tree.setCurrentItem(year)
     assert b.current_folder() is None and not b.open_btn.isEnabled()

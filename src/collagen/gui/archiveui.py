@@ -29,7 +29,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..core.archive import MONTHS, Archive, Choice, Entry
+from ..core.archive import FACE_FILTERS, MONTHS, Archive, Choice, Entry, face_kinds
 
 THUMB = 220
 ROLE_REL = Qt.ItemDataRole.UserRole
@@ -172,11 +172,22 @@ class ArchiveBrowser(QDialog):
         self.grade_label = QLabel()
         self.grade_label.setMinimumWidth(32)
         bar.addWidget(self.grade_label)
-        bar.addSpacing(12)
+        bar.addStretch(1)
+        rl.addLayout(bar)
+        bar = QHBoxLayout()  # second row: what is on the photos
         self.tag = QComboBox()
+        self.tag.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         self.tag.setToolTip("Nur eine Kategorie (von der KI erkannt)")
         self.tag.currentIndexChanged.connect(lambda _i: self._fill())
         bar.addWidget(self.tag)
+        self.faces = QComboBox()
+        self.faces.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+        self.faces.setToolTip("Nach Gesichtern filtern (aus der Gesichtserkennung der Analyse). Kleine Gesichter "
+                              "weit im Hintergrund zählen nicht als „mit Gesichtern“.")
+        for key, label in FACE_FILTERS:
+            self.faces.addItem(label, key)
+        self.faces.currentIndexChanged.connect(lambda _i: self._fill())
+        bar.addWidget(self.faces)
         self.show_junk = QCheckBox("Screenshots && Co.")
         self.show_junk.setToolTip("Auch Screenshots, Dokumente, Kassenzettel, Fotos von Displays und "
                                   "versehentliche Fotos zeigen")
@@ -397,6 +408,12 @@ class ArchiveBrowser(QDialog):
         self.tag.setCurrentIndex(max(0, i))
         self.tag.setEnabled(bool(counts))
         self.tag.blockSignals(False)
+        face_counts: dict[str, int] = {}
+        for e in entries:
+            for k in face_kinds(e.metrics) or ():
+                face_counts[k] = face_counts.get(k, 0) + 1
+        for i, (key, label) in enumerate(FACE_FILTERS):
+            self.faces.setItemText(i, label if not key else f"{label} ({face_counts.get(key, 0)})")
 
     def min_grade(self) -> float | None:
         v = self.grade.value()
@@ -415,7 +432,8 @@ class ArchiveBrowser(QDialog):
             return
         ch = self.archive.choose(
             self._scope_entries(), self.count.value(), min_grade=self.min_grade(),
-            tag=self.tag.currentData() or "", show_junk=self.show_junk.isChecked(),
+            tag=self.tag.currentData() or "", faces=self.faces.currentData() or "",
+            show_junk=self.show_junk.isChecked(),
             show_hidden=self.show_hidden.isChecked(), across=not key.startswith("f:"))
         self._choice = ch
         self._entries = ch.entries
@@ -469,6 +487,9 @@ class ArchiveBrowser(QDialog):
             tip.append(f"KI-Note {e.aesthetic:.1f}/10".replace(".", ",") + (f" · {e.tag}" if e.tag else ""))
         else:
             tip.append("noch ohne KI-Bewertung")
+        if e.metrics is not None:
+            n = len(e.metrics.faces or [])
+            tip.append("keine Gesichter" if n == 0 else ("1 Gesicht" if n == 1 else f"{n} Gesichter"))
         tip.append(f"{e.width} × {e.height} px")
         if e.taken:
             tip.append(f"{e.taken:%d.%m.%Y %H:%M}")
