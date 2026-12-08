@@ -24,6 +24,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import sqlite3
 import threading
@@ -581,6 +582,41 @@ class FolderEntry:
     photos: int
     first: datetime | None
     last: datetime | None
+    rated: int = 0  # photos with AI rating
+
+    @property
+    def month(self) -> tuple[int, int] | None:
+        return folder_month(self.folder, self.first)
+
+
+MONTHS = ["Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober",
+          "November", "Dezember"]
+_DATED = re.compile(r"^(\d{2}|\d{4})[-_.](\d{2})(?:[-_.]\d{2})?(?:\D|$)")
+
+
+def folder_month(folder: str, first: datetime | None = None) -> tuple[int, int] | None:
+    """(year, month) of a folder: from its name ("26-10-24 Radtour", "2026-10 Urlaub"),
+    else from the first capture date of its photos."""
+    name = folder.rsplit("/", 1)[-1]
+    m = _DATED.match(name)
+    if m:
+        y, mo = int(m.group(1)), int(m.group(2))
+        if 1 <= mo <= 12:
+            return (2000 + y if y < 100 else y), mo
+    if first is not None:
+        return first.year, first.month
+    return None
+
+
+@dataclass
+class Choice:
+    """Result of :meth:`Archive.choose`."""
+
+    entries: list  # the photos to show, in order
+    matching: int  # photos passing the filters
+    total: int  # photos in the folders
+    unrated: int = 0  # left out by the minimum grade because they have no AI rating
+    tags: dict = field(default_factory=dict)  # category -> count (in the folders)
 
 
 class Archive:
@@ -708,8 +744,13 @@ class Archive:
         return rows[0][0] if rows else 0
 
     def folders(self) -> list[FolderEntry]:
-        rows = self._query("SELECT folder, photos, first, last FROM folders WHERE photos > 0 ORDER BY folder")
-        return [FolderEntry(r[0], r[1], _from_iso(r[2]), _from_iso(r[3])) for r in rows]
+        from .ai import AI_VERSION
+
+        rows = self._query(
+            "SELECT d.folder, d.photos, d.first, d.last, "
+            "(SELECT COUNT(*) FROM files f JOIN ai a ON a.id = f.id WHERE f.folder = d.folder AND a.version = ?) "
+            "FROM folders d WHERE d.photos > 0 ORDER BY d.folder", (AI_VERSION,))
+        return [FolderEntry(r[0], r[1], _from_iso(r[2]), _from_iso(r[3]), r[4] or 0) for r in rows]
 
     def folder_entries(self, folder: str) -> list[Entry]:
         """Photos of ``folder``, in the order worth picking (best and most varied first)."""
@@ -728,6 +769,64 @@ class Archive:
             entries = [e for e in entries if fav.get(e.rel, 0) >= 0]  # hidden ones never
             entries.sort(key=lambda e: 0 if fav.get(e.rel, 0) > 0 else 1)  # stable: keeps the rank order
         return entries[:n]
+
+    def choose(
+        self,
+        entries: list[Entry],
+        n: int,
+        min_grade: float | None = None,
+        tag: str = "",
+        show_junk: bool = False,
+        show_hidden: bool = False,
+        across: bool = False,
+    ) -> Choice:
+        """Filter ``entries`` (of one or several folders) and pick the ``n`` to show.
+
+        - ``min_grade``: only photos with an AI grade (1..10) at least this high
+        - ``tag``: only this AI category
+        - screenshots, documents & co. and hidden photos only on request
+        - favourites always come first (and are not dropped by the grade)
+        - ``across``: entries of several folders; they are ranked against each
+          other (best and most varied, spread over the days), otherwise the
+          folder's own order from the NAS is kept.
+        """
+        fav = self.favourites()
+        tags: dict[str, int] = {}
+        for e in entries:
+            if e.tag:
+                tags[e.tag] = tags.get(e.tag, 0) + 1
+        keep, unrated = [], 0
+        for e in entries:
+            mark = fav.get(e.rel, 0)
+            if mark < 0 and not show_hidden:
+                continue
+            if tag and e.tag != tag:
+                continue
+            if mark <= 0:
+                if not show_junk and (e.junk or 0.0) >= 0.5:
+                    continue
+                if min_grade is not None:
+                    if e.aesthetic is None:
+                        unrated += 1
+                        continue
+                    if e.aesthetic < min_grade:
+                        continue
+            keep.append(e)
+        favs = [e for e in keep if fav.get(e.rel, 0) > 0]
+        rest = [e for e in keep if fav.get(e.rel, 0) <= 0]
+        need = max(0, n - len(favs))
+        if across and len(rest) > need:
+            rest = _rank_across(rest, need)
+        else:
+            rest = rest[:need]
+        return Choice((favs + rest)[:max(n, len(favs))], len(keep), len(entries), unrated,
+                      dict(sorted(tags.items(), key=lambda kv: -kv[1])))
+
+    def entries_in(self, folders: list[str]) -> list[Entry]:
+        out: list[Entry] = []
+        for f in folders:
+            out.extend(self.folder_entries(f))
+        return out
 
     def path_of(self, rel: str) -> Path:
         return self.root / rel
@@ -761,6 +860,32 @@ class Archive:
                 os.replace(tmp, dst)
             except OSError:
                 continue
+
+
+def _rank_across(entries: list[Entry], n: int) -> list[Entry]:
+    """The ``n`` best and most varied of photos from several folders.
+
+    The score of a folder is relative to that folder; across folders the absolute
+    AI grade counts as well, so that a beautiful day beats a dull one. Photos taken
+    close together (same day, same tour) and look-alikes are spread out."""
+    from .analysis import Quality
+    from .selection import diverse_order
+
+    paths, infos, ratings = [], {}, {}
+    for e in entries:
+        p = Path(e.rel)
+        paths.append(p)
+        infos[p] = PhotoInfo(p, e.width, e.height, e.taken, e.mtime, e.size)
+        score = e.score if e.score is not None else 50.0
+        if e.aesthetic is not None:
+            score = 0.5 * score + 50 * min(1.0, max(0.0, (e.aesthetic - 3.5) / 3.0))
+        if e.metrics is not None:
+            ratings[p] = Quality(e.metrics, score, "unscharf" in e.flags, "dunkel" in e.flags, "hell" in e.flags,
+                                 e.group, 2 if e.group is not None else 1, e.best,
+                                 junk="unerwuenscht" in e.flags)
+    order = diverse_order(paths, infos, ratings, limit=n)
+    by_rel = {e.rel: e for e in entries}
+    return [by_rel[p.as_posix()] for p in order]
 
 
 # ====================================================================== lookup

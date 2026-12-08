@@ -1,5 +1,6 @@
-"""Window "Beste Fotos": browse the photo archive analysed on the NAS, folder by
-folder, best and most varied photos first, and take them into the collage."""
+"""Window "Beste Fotos": browse the photo archive analysed on the NAS by year,
+month or folder, best and most varied photos first, filter by AI grade and
+category, and take photos into the collage."""
 
 from __future__ import annotations
 
@@ -10,6 +11,7 @@ from PySide6.QtGui import QIcon, QImage, QImageReader, QKeySequence, QPixmap, QS
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
+    QComboBox,
     QDialog,
     QHBoxLayout,
     QHeaderView,
@@ -18,6 +20,7 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QPushButton,
+    QSlider,
     QSpinBox,
     QSplitter,
     QTreeWidget,
@@ -26,11 +29,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..core.archive import Archive, Entry
+from ..core.archive import MONTHS, Archive, Choice, Entry
 
 THUMB = 220
 ROLE_REL = Qt.ItemDataRole.UserRole
-ROLE_FOLDER = Qt.ItemDataRole.UserRole + 1
+ROLE_FOLDER = Qt.ItemDataRole.UserRole + 1  # folder path (folder items only)
+ROLE_SCOPE = Qt.ItemDataRole.UserRole + 2  # key: "f:<folder>", "m:2026-10", "y:2026"
+ROLE_FOLDERS = Qt.ItemDataRole.UserRole + 3  # folders the item stands for
+GRADE_OFF = 30  # slider value meaning "no minimum"; value / 10 = AI grade
 
 
 class _Loaded(QObject):
@@ -64,10 +70,9 @@ class PhotoGrid(QListWidget):
         self.archive = archive
         self.setViewMode(QListWidget.ViewMode.IconMode)
         self.setIconSize(QSize(THUMB, THUMB))
-        self.setGridSize(QSize(THUMB + 16, THUMB + 40))
+        self.setGridSize(QSize(THUMB + 16, THUMB + 54))
         self.setResizeMode(QListWidget.ResizeMode.Adjust)
         self.setMovement(QListWidget.Movement.Static)
-        self.setUniformItemSizes(True)
         self.setWordWrap(True)
         self.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.setDragEnabled(True)
@@ -93,11 +98,13 @@ class ArchiveBrowser(QDialog):
         super().__init__(parent)
         self.archive = archive
         self.setWindowTitle(f"Beste Fotos – {archive.root}")
-        self.resize(1180, 760)
+        self.resize(1240, 780)
         self._thumbs: dict[str, QImage] = {}
         self._items: dict[str, QListWidgetItem] = {}
         self._pending: set[str] = set()
         self._entries: list[Entry] = []
+        self._cache: dict[str, list[Entry]] = {}  # scope key -> entries (until the next reload)
+        self._choice: Choice | None = None
         self._pool = QThreadPool(self)
         self._pool.setMaxThreadCount(4)  # reading over the network: a few at a time
         self._loaded = _Loaded(self)
@@ -121,44 +128,76 @@ class ArchiveBrowser(QDialog):
         ll = QVBoxLayout(left)
         ll.setContentsMargins(0, 0, 0, 0)
         self.filter = QLineEdit()
-        self.filter.setPlaceholderText("Ordner suchen, z. B. Ostsee oder 26-07")
+        self.filter.setPlaceholderText("Ordner suchen, z. B. Radtour, Oktober oder 26-07")
         self.filter.setClearButtonEnabled(True)
         self.filter.textChanged.connect(self._apply_filter)
         ll.addWidget(self.filter)
         self.tree = QTreeWidget()
-        self.tree.setHeaderLabels(["Ordner", "Fotos"])
+        self.tree.setHeaderLabels(["Jahr / Monat / Ordner", "Fotos"])
+        self.tree.headerItem().setToolTip(1, "Anzahl der analysierten Fotos")
         header = self.tree.header()
         header.setStretchLastSection(False)
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
-        self.tree.currentItemChanged.connect(lambda cur, _prev: self._show_folder(cur))
+        self.tree.currentItemChanged.connect(lambda cur, _prev: self._show_scope(cur))
         ll.addWidget(self.tree)
         split.addWidget(left)
 
         right = QWidget()
         rl = QVBoxLayout(right)
         rl.setContentsMargins(0, 0, 0, 0)
-        head = QHBoxLayout()
         self.title = QLabel()
         self.title.setStyleSheet("font-weight: bold")
-        head.addWidget(self.title, 1)
-        head.addWidget(QLabel("Anzahl"))
+        rl.addWidget(self.title)
+        bar = QHBoxLayout()
+        bar.addWidget(QLabel("Beste zeigen"))
         self.count = QSpinBox()
         self.count.setRange(3, 200)
         self.count.setValue(count)
-        self.count.setToolTip("Wie viele der besten Fotos angezeigt werden")
+        self.count.setToolTip("Wie viele der besten Fotos höchstens angezeigt werden")
         self.count.valueChanged.connect(lambda _v: self._fill())
-        head.addWidget(self.count)
-        self.show_hidden = QCheckBox("Ausgeblendete zeigen")
+        bar.addWidget(self.count)
+        bar.addSpacing(12)
+        bar.addWidget(QLabel("KI-Note ab"))
+        self.grade = QSlider(Qt.Orientation.Horizontal)
+        self.grade.setRange(GRADE_OFF, 80)
+        self.grade.setValue(GRADE_OFF)
+        self.grade.setTracking(False)  # filter on release; the label follows while dragging
+        self.grade.setFixedWidth(150)
+        self.grade.setToolTip("Nur Fotos, die die KI mindestens so gut bewertet (1–10, über alle Ordner "
+                              "vergleichbar). Ganz links: alle Fotos.")
+        self.grade.sliderMoved.connect(self._show_grade)
+        self.grade.valueChanged.connect(lambda v: (self._show_grade(v), self._fill()))
+        bar.addWidget(self.grade)
+        self.grade_label = QLabel()
+        self.grade_label.setMinimumWidth(32)
+        bar.addWidget(self.grade_label)
+        bar.addSpacing(12)
+        self.tag = QComboBox()
+        self.tag.setToolTip("Nur eine Kategorie (von der KI erkannt)")
+        self.tag.currentIndexChanged.connect(lambda _i: self._fill())
+        bar.addWidget(self.tag)
+        self.show_junk = QCheckBox("Screenshots && Co.")
+        self.show_junk.setToolTip("Auch Screenshots, Dokumente, Kassenzettel, Fotos von Displays und "
+                                  "versehentliche Fotos zeigen")
+        self.show_junk.toggled.connect(lambda _v: self._fill())
+        bar.addWidget(self.show_junk)
+        self.show_hidden = QCheckBox("Ausgeblendete")
+        self.show_hidden.setToolTip("Auch selbst ausgeblendete Fotos zeigen")
         self.show_hidden.toggled.connect(lambda _v: self._fill())
-        head.addWidget(self.show_hidden)
-        rl.addLayout(head)
+        bar.addWidget(self.show_hidden)
+        bar.addStretch(1)
+        rl.addLayout(bar)
+        self.summary = QLabel()
+        self.summary.setStyleSheet("color: palette(placeholder-text)")
+        rl.addWidget(self.summary)
         self.grid = PhotoGrid(archive)
         self.grid.itemDoubleClicked.connect(lambda it: self.addRequested.emit([archive.path_of(it.data(ROLE_REL))]))
         self.grid.itemSelectionChanged.connect(self._update_buttons)
         rl.addWidget(self.grid, 1)
-        hint = QLabel("Reihenfolge: beste und abwechslungsreichste zuerst, eigene Favoriten ganz vorne. "
-                      "Fotos auf den Fotopool oder die Collage ziehen – oder doppelklicken.")
+        hint = QLabel("Reihenfolge: beste und abwechslungsreichste zuerst, eigene Favoriten ganz vorne; bei einem "
+                      "Monat oder Jahr über alle Ordner verteilt. Fotos auf den Fotopool oder die Collage ziehen – "
+                      "oder doppelklicken.")
         hint.setWordWrap(True)
         hint.setStyleSheet("color: palette(placeholder-text)")
         rl.addWidget(hint)
@@ -183,56 +222,86 @@ class ArchiveBrowser(QDialog):
         rl.addLayout(btns)
         split.addWidget(right)
         split.setStretchFactor(1, 1)
-        split.setSizes([330, 850])
+        split.setSizes([330, 910])
         lay.addWidget(split, 1)
         QShortcut(QKeySequence("F"), self, lambda: self._mark(1))
         QShortcut(QKeySequence("H"), self, lambda: self._mark(-1))
+        self._show_grade(self.grade.value())
         self.reload()
 
-    # ------------------------------------------------------------------ data
+    # ------------------------------------------------------------------ tree
     def reload(self, force: bool = False) -> None:
         if force:
             self.archive.refresh(force=True)
-        current = self.current_folder()
+        self._cache.clear()
+        current = self.current_scope()
         folders = self.archive.folders()
+        any_ai = any(f.rated for f in folders)
         self.tree.blockSignals(True)
         self.tree.clear()
-        groups: dict[str, QTreeWidgetItem] = {}
-        select = None
-        for f in folders:
+        items: dict[str, QTreeWidgetItem] = {}
+
+        def node(parent, key: str, text: str) -> QTreeWidgetItem:
+            it = items.get(key)
+            if it is None:
+                it = QTreeWidgetItem(parent, [text, "0"])
+                it.setData(0, ROLE_SCOPE, key)
+                it.setData(0, ROLE_FOLDERS, [])
+                it.setTextAlignment(1, Qt.AlignmentFlag.AlignRight)
+                items[key] = it
+            return it
+
+        # newest first: years, months and folders in descending order
+        for f in sorted(folders, key=lambda f: f.folder, reverse=True):
             top, _, rest = f.folder.partition("/")
+            chain = []
             if rest:
-                parent = groups.get(top)
-                if parent is None:
-                    parent = QTreeWidgetItem(self.tree, [top, ""])
-                    parent.setFlags(parent.flags() & ~Qt.ItemFlag.ItemIsSelectable)
-                    groups[top] = parent
-                    parent.setData(1, Qt.ItemDataRole.UserRole, 0)
-                    parent.setTextAlignment(1, Qt.AlignmentFlag.AlignRight)
-                item = QTreeWidgetItem(parent, [rest, str(f.photos)])
-                parent.setData(1, Qt.ItemDataRole.UserRole, parent.data(1, Qt.ItemDataRole.UserRole) + f.photos)
-                parent.setText(1, str(parent.data(1, Qt.ItemDataRole.UserRole)))
+                year = node(self.tree, f"y:{top}", top)
+                chain.append(year)
+                parent = year
+                ym = f.month
+                if ym is not None and str(ym[0]) == top:
+                    month = node(year, f"m:{ym[0]}-{ym[1]:02d}", MONTHS[ym[1] - 1])
+                    month.setToolTip(0, f"{MONTHS[ym[1] - 1]} {ym[0]}: die besten Fotos aus allen Ordnern des Monats")
+                    chain.append(month)
+                    parent = month
+                label = rest
             else:
-                item = QTreeWidgetItem(self.tree, [f.folder or "(Hauptordner)", str(f.photos)])
+                parent, label = self.tree, f.folder or "(Hauptordner)"
+            item = QTreeWidgetItem(parent, [label, str(f.photos)])
             item.setData(0, ROLE_FOLDER, f.folder)
-            if f.first and f.last:
-                span = f"{f.first:%d.%m.%Y}" if f.first.date() == f.last.date() else \
-                    f"{f.first:%d.%m.} – {f.last:%d.%m.%Y}"
-                item.setToolTip(0, f"{f.folder}\n{f.photos} Fotos, {span}")
+            item.setData(0, ROLE_SCOPE, f"f:{f.folder}")
+            item.setData(0, ROLE_FOLDERS, [f.folder])
             item.setTextAlignment(1, Qt.AlignmentFlag.AlignRight)
-            if f.folder == current:
-                select = item
-        # newest year open, newest folders on top
-        self.tree.sortItems(0, Qt.SortOrder.DescendingOrder)
-        if groups:
-            newest = max(groups)
-            groups[newest].setExpanded(True)
+            tip = [f.folder, f"{f.photos} Fotos"]
+            if f.first and f.last:
+                tip[1] += ", " + (f"{f.first:%d.%m.%Y}" if f.first.date() == f.last.date()
+                                  else f"{f.first:%d.%m.} – {f.last:%d.%m.%Y}")
+            if any_ai and f.rated < f.photos:
+                # not (completely) rated by the AI yet: shown in grey
+                item.setForeground(0, self.palette().placeholderText())
+                tip.append("noch ohne KI-Bewertung" if f.rated == 0 else f"KI-Bewertung: {f.rated} von {f.photos}")
+            item.setToolTip(0, "\n".join(tip))
+            for c in chain:
+                c.setText(1, str(int(c.text(1)) + f.photos))
+                c.setData(0, ROLE_FOLDERS, c.data(0, ROLE_FOLDERS) + [f.folder])
+            items[f"f:{f.folder}"] = item
+        for key, it in items.items():
+            if key.startswith("y:"):
+                it.setToolTip(0, f"{it.text(0)}: die besten Fotos des ganzen Jahres")
+        years = [k for k in items if k.startswith("y:")]
+        if years:
+            newest = items[max(years)]
+            newest.setExpanded(True)
+            if newest.childCount():
+                newest.child(0).setExpanded(True)
         self.tree.blockSignals(False)
+
         total = sum(f.photos for f in folders)
         pub = self.archive.published()
         st = self.archive.status()
         text = f"{total} Fotos in {len(folders)} Ordnern analysiert"
-        rated = self.archive.ai_count()
+        rated = sum(f.rated for f in folders)
         if rated:
             text += f", {'alle' if rated >= total else rated} mit KI bewertet"
         if pub:
@@ -244,68 +313,116 @@ class ArchiveBrowser(QDialog):
                     "Zwischenstände erscheinen etwa alle 15 Minuten.")
         self.state.setText(text)
         self._apply_filter(self.filter.text())
+        select = items.get(current) if current else None
+        if select is None and folders:
+            select = self.tree.topLevelItem(0)
+            while select is not None and select.childCount():  # the newest folder
+                select = select.child(0)
         if select is not None:
             self.tree.setCurrentItem(select)
-        elif folders and self.tree.currentItem() is None:
-            first = self.tree.topLevelItem(0)
-            if first is not None and first.childCount():
-                first = first.child(0)
-            self.tree.setCurrentItem(first)
+            self._show_scope(select)
         else:
-            self._show_folder(self.tree.currentItem())
+            self._show_scope(None)
+
+    def current_scope(self) -> str | None:
+        item = self.tree.currentItem() if hasattr(self, "tree") else None
+        return item.data(0, ROLE_SCOPE) if item is not None else None
 
     def current_folder(self) -> str | None:
+        """The selected folder (None for a month or year)."""
         item = self.tree.currentItem() if hasattr(self, "tree") else None
         return item.data(0, ROLE_FOLDER) if item is not None else None
 
     def _apply_filter(self, text: str) -> None:
         words = text.lower().split()
-        for i in range(self.tree.topLevelItemCount()):
-            top = self.tree.topLevelItem(i)
-            if top.childCount():
-                visible = 0
-                for j in range(top.childCount()):
-                    ch = top.child(j)
-                    hit = all(w in (ch.data(0, ROLE_FOLDER) or "").lower() for w in words)
-                    ch.setHidden(not hit)
-                    visible += hit
-                top.setHidden(visible == 0)
-                if words and visible:
-                    top.setExpanded(True)
-            else:
-                top.setHidden(not all(w in (top.data(0, ROLE_FOLDER) or "").lower() for w in words))
 
-    def _show_folder(self, item) -> None:
-        folder = item.data(0, ROLE_FOLDER) if item is not None else None
-        if folder is None:
-            self.title.setText("Ordner links auswählen")
+        def visit(item: QTreeWidgetItem, inherited: bool) -> bool:
+            own = all(w in item.text(0).lower() or w in (item.data(0, ROLE_FOLDER) or "").lower() for w in words)
+            if item.childCount() == 0:
+                hit = own or inherited
+                item.setHidden(not hit)
+                return hit
+            any_child = False
+            for j in range(item.childCount()):
+                any_child |= visit(item.child(j), inherited or (own and bool(words)))
+            item.setHidden(not (any_child or own))
+            if words and any_child:
+                item.setExpanded(True)
+            return any_child or own
+
+        for i in range(self.tree.topLevelItemCount()):
+            visit(self.tree.topLevelItem(i), False)
+
+    # ------------------------------------------------------------------ photos
+    def _show_scope(self, item) -> None:
+        if item is None:
+            self.title.setText("Links ein Jahr, einen Monat oder einen Ordner auswählen")
             self._entries = []
             self.grid.clear()
+            self.summary.setText("")
             self._update_buttons()
             return
-        self.title.setText(folder or "(Hauptordner)")
+        key = item.data(0, ROLE_SCOPE)
+        folders = item.data(0, ROLE_FOLDERS) or []
+        if key.startswith("f:"):
+            self.title.setText(item.data(0, ROLE_FOLDER) or "(Hauptordner)")
+        elif key.startswith("m:"):
+            self.title.setText(f"{item.text(0)} {key[2:6]} · {len(folders)} Ordner")
+        else:
+            self.title.setText(f"{item.text(0)} · {len(folders)} Ordner")
+        self._fill_tags(self._scope_entries())
         self._fill()
 
+    def _scope_entries(self) -> list[Entry]:
+        item = self.tree.currentItem()
+        if item is None:
+            return []
+        key = item.data(0, ROLE_SCOPE)
+        if key not in self._cache:
+            self._cache[key] = self.archive.entries_in(item.data(0, ROLE_FOLDERS) or [])
+        return self._cache[key]
+
+    def _fill_tags(self, entries: list[Entry]) -> None:
+        current = self.tag.currentData() or ""
+        counts: dict[str, int] = {}
+        for e in entries:
+            if e.tag:
+                counts[e.tag] = counts.get(e.tag, 0) + 1
+        self.tag.blockSignals(True)
+        self.tag.clear()
+        self.tag.addItem("Alle Kategorien", "")
+        for t, c in sorted(counts.items(), key=lambda kv: -kv[1]):
+            self.tag.addItem(f"{t} ({c})", t)
+        i = self.tag.findData(current)
+        self.tag.setCurrentIndex(max(0, i))
+        self.tag.setEnabled(bool(counts))
+        self.tag.blockSignals(False)
+
+    def min_grade(self) -> float | None:
+        v = self.grade.value()
+        return None if v <= GRADE_OFF else v / 10
+
+    def _show_grade(self, v: int) -> None:
+        self.grade_label.setText("alle" if v <= GRADE_OFF else f"{v / 10:.1f}".replace(".", ","))
+
     def _fill(self) -> None:
-        folder = self.current_folder()
         self.grid.clear()
         self._items.clear()
-        if folder is None:
+        key = self.current_scope()
+        if key is None:
             self._entries = []
             self._update_buttons()
             return
-        n = self.count.value()
-        if self.show_hidden.isChecked():
-            entries = self.archive.folder_entries(folder)
-            fav = self.archive.favourites()
-            entries.sort(key=lambda e: 0 if fav.get(e.rel, 0) > 0 else 1)
-            entries = entries[:n]
-        else:
-            entries = self.archive.best(folder, n)
-        self._entries = entries
-        for e in entries:
+        ch = self.archive.choose(
+            self._scope_entries(), self.count.value(), min_grade=self.min_grade(),
+            tag=self.tag.currentData() or "", show_junk=self.show_junk.isChecked(),
+            show_hidden=self.show_hidden.isChecked(), across=not key.startswith("f:"))
+        self._choice = ch
+        self._entries = ch.entries
+        for e in ch.entries:
             item = QListWidgetItem()
             item.setData(ROLE_REL, e.rel)
+            item.setSizeHint(QSize(THUMB + 12, THUMB + 50))  # room for two lines under every photo
             self._decorate(item, e)
             img = self._thumbs.get(e.rel)
             item.setIcon(QIcon(QPixmap.fromImage(img)) if img is not None else QIcon(self._placeholder))
@@ -313,16 +430,45 @@ class ArchiveBrowser(QDialog):
             self._items[e.rel] = item
             if img is None:
                 self._request(e)
+        self.summary.setText(self._summary(ch))
         self._update_buttons()
+
+    def _summary(self, ch: Choice) -> str:
+        shown = len(ch.entries)
+        if ch.total == 0:
+            return "Keine analysierten Fotos."
+        if shown == 0:
+            text = f"Keine Fotos passen zu den Filtern ({ch.total} insgesamt)."
+        elif shown < ch.matching:
+            text = f"Zeigt die besten {shown} von {ch.matching}"
+        else:
+            text = f"Zeigt alle {shown}"
+        if shown and ch.matching < ch.total:
+            text += f" passenden Fotos ({ch.total} insgesamt)."
+        elif shown:
+            text += " Fotos."
+        if ch.unrated:
+            text += f" {ch.unrated} noch ohne KI-Note sind ausgeblendet."
+        return text
 
     def _decorate(self, item: QListWidgetItem, e: Entry) -> None:
         mark = self.archive.favourites().get(e.rel, 0)
         name = e.rel.rsplit("/", 1)[-1]
         prefix = "★ " if mark > 0 else ("⊘ " if mark < 0 else "")
-        item.setText(f"{prefix}{name}")
-        tip = [name, f"Bewertung {e.score:.0f}/100" if e.score is not None else ""]
+        second = []
+        if (e.junk or 0.0) >= 0.5:
+            second.append(f"⚠ {e.tag or 'Screenshot/Dokument'}?")
+        else:
+            if e.aesthetic is not None:
+                second.append(f"{e.aesthetic:.1f}".replace(".", ","))
+            if e.tag:
+                second.append(e.tag)
+        item.setText(f"{prefix}{name}" + ("\n" + " · ".join(second) if second else ""))
+        tip = [e.rel, f"Bewertung {e.score:.0f}/100 (im Ordner)" if e.score is not None else ""]
         if e.aesthetic is not None:
-            tip.append(f"KI-Ästhetik {e.aesthetic:.1f}/10" + (f" · {e.tag}" if e.tag else ""))
+            tip.append(f"KI-Note {e.aesthetic:.1f}/10".replace(".", ",") + (f" · {e.tag}" if e.tag else ""))
+        else:
+            tip.append("noch ohne KI-Bewertung")
         tip.append(f"{e.width} × {e.height} px")
         if e.taken:
             tip.append(f"{e.taken:%d.%m.%Y %H:%M}")
@@ -358,6 +504,7 @@ class ArchiveBrowser(QDialog):
         self.add_btn.setEnabled(sel)
         self.add_all_btn.setEnabled(bool(self._entries))
         self.open_btn.setEnabled(self.current_folder() is not None)
+        self.open_btn.setToolTip("" if self.current_folder() is not None else "Nur für einen einzelnen Ordner")
         rels = self.grid.selected_rels()
         fav = self.archive.favourites()
         all_fav = bool(rels) and all(fav.get(r, 0) > 0 for r in rels)

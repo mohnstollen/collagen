@@ -381,3 +381,64 @@ def test_real_model_rates_photo_and_screenshot(tmp_path):
     assert res.junk > 0.5 and res.aesthetic < 4
     photo = Image.open(make_photo(tmp_path / "x.jpg", (1600, 1200)))
     assert r.rate(photo).embedding.shape == (512,)
+
+
+
+def test_folder_month():
+    from datetime import datetime
+
+    from collagen.core.archive import folder_month
+
+    assert folder_month("2026/26-10-24 RadtourKanal") == (2026, 10)
+    assert folder_month("2026/2026-07 Urlaub") == (2026, 7)
+    assert folder_month("2025/25_12_24 Weihnachten") == (2025, 12)
+    assert folder_month("2026/Sonstiges") is None
+    assert folder_month("2026/Sonstiges", datetime(2026, 3, 5)) == (2026, 3)
+
+
+def _entry(rel, aes=None, tag="", junk=None, score=50.0, day=1, phash="0f0f0f0f0f0f0f0f"):
+    from datetime import datetime
+
+    from collagen.core.analysis import Metrics
+    from collagen.core.archive import Entry
+
+    m = Metrics(100, 0, 0, 120, 50, phash)
+    return Entry(rel, 1000, 0.0, 4000, 3000, datetime(2026, 10, day, 12), m, 1600, rel, score, "", "",
+                 None, True, 1, aes, tag, junk)
+
+
+def test_choose_filters_by_grade_category_and_junk(tmp_path):
+    root = _tree(tmp_path / "Fotos")
+    _run(root)
+    arch = open_archive(root)
+    es = [_entry("a/1.jpg", 6.5, "Landschaft"), _entry("a/2.jpg", 5.0, "Essen"),
+          _entry("a/3.jpg", 6.8, "Bildschirm/Display", junk=0.9), _entry("a/4.jpg", None),
+          _entry("a/5.jpg", 4.2, "Landschaft")]
+    ch = arch.choose(es, 10)
+    assert [e.rel for e in ch.entries] == ["a/1.jpg", "a/2.jpg", "a/4.jpg", "a/5.jpg"]  # display hidden
+    assert ch.tags == {"Landschaft": 2, "Essen": 1, "Bildschirm/Display": 1}
+    ch = arch.choose(es, 10, min_grade=6.0)
+    assert [e.rel for e in ch.entries] == ["a/1.jpg"] and ch.unrated == 1 and ch.total == 5
+    assert [e.rel for e in arch.choose(es, 10, tag="Landschaft").entries] == ["a/1.jpg", "a/5.jpg"]
+    assert "a/3.jpg" in [e.rel for e in arch.choose(es, 10, show_junk=True).entries]
+    # a favourite stays (first), whatever its grade
+    arch.set_favourite("a/5.jpg", 1)
+    assert [e.rel for e in arch.choose(es, 10, min_grade=6.0).entries] == ["a/5.jpg", "a/1.jpg"]
+    arch.set_favourite("a/2.jpg", -1)
+    assert "a/2.jpg" not in [e.rel for e in arch.choose(es, 10).entries]
+    assert "a/2.jpg" in [e.rel for e in arch.choose(es, 10, show_hidden=True).entries]
+
+
+def test_choose_across_folders_spreads_over_days(tmp_path):
+    root = _tree(tmp_path / "Fotos")
+    _run(root)
+    arch = open_archive(root)
+    hashes = ["0f0f0f0f0f0f0f0f", "f0f0f0f0f0f0f0f0", "123456789abcdef0", "fedcba9876543210",
+              "00ff00ff00ff00ff", "ff00ff00ff00ff00"]
+    # a great tour with many photos on day 3 and a single good photo on day 20
+    tour = [_entry(f"26-10-03 Tour/{i}.jpg", 6.6 - i * 0.05, score=80, day=3, phash=hashes[i]) for i in range(5)]
+    other = [_entry("26-10-20 Nebel/1.jpg", 6.0, score=70, day=20, phash=hashes[5])]
+    ch = arch.choose(tour + other, 2, across=True)
+    assert [e.rel for e in ch.entries] == ["26-10-03 Tour/0.jpg", "26-10-20 Nebel/1.jpg"]
+    # within one folder the NAS order is kept
+    assert [e.rel for e in arch.choose(tour, 2).entries] == ["26-10-03 Tour/0.jpg", "26-10-03 Tour/1.jpg"]

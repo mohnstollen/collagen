@@ -204,9 +204,16 @@ Fotos im Hintergrund: beim ersten Mal alle, danach nur neue, geänderte und vers
 Ergebnisse und Vorschaubilder liegen im versteckten Ordner `.collagen` der Foto-Freigabe;
 die Fotos selbst werden nie verändert. Einrichtung: [nas/ANLEITUNG.md](nas/ANLEITUNG.md).
 
-- **Datei → Beste Fotos aus dem Fotoarchiv …** (Strg+B): Ordnerliste (neueste oben, mit Suche),
-  rechts die besten und abwechslungsreichsten Fotos des Ordners, Anzahl einstellbar; ziehen,
-  doppelklicken oder „In den Fotopool“
+- **Datei → Beste Fotos aus dem Fotoarchiv …** (Strg+B): links Jahr → Monat → Ordner (neueste
+  oben, mit Suche), rechts die besten und abwechslungsreichsten Fotos; ziehen, doppelklicken
+  oder „In den Fotopool“
+- **Monat oder Jahr** anklicken: die besten Fotos aus allen Ordnern zusammen, über die Tage
+  verteilt (nicht zehn Fotos von derselben Radtour) – passend zu den Kalenderseiten. Der Monat
+  kommt aus dem Ordnernamen (`26-10-24 …`) oder dem Aufnahmedatum
+- **Filter:** „Beste zeigen“ (Anzahl), **KI-Note ab** (1–10, über alle Ordner vergleichbar),
+  Kategorie, Screenshots & Co. und Ausgeblendete; darüber steht, wie viele Fotos passen
+- Unter jedem Foto stehen KI-Note und Kategorie (⚠ bei Screenshot, Display …); Ordner, die noch
+  nicht mit KI bewertet sind, erscheinen grau
 - **★ Favorit** (F) steht immer vorne, **Ausblenden** (H) wird nicht mehr vorgeschlagen –
   gespeichert neben dem Archiv, gilt also auf jedem Rechner
 - Wird ein Ordner aus der Freigabe geöffnet, übernimmt Collagen Bewertung, Gesichter und

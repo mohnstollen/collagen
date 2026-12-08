@@ -877,11 +877,18 @@ def test_archive_browser_best_photos_into_pool(app, win, tmp_path, monkeypatch):
     # newest folder first
     assert b.current_folder() == "2026/26-07-02 Ostsee"
     year = b.tree.topLevelItem(0)
-    jan = next(year.child(i) for i in range(year.childCount())
-               if year.child(i).data(0, Qt.ItemDataRole.UserRole + 1).endswith("SchneeHerzoBase"))
+    assert year.text(0) == "2026" and year.text(1) == "11"
+    assert [year.child(i).text(0) for i in range(year.childCount())] == ["Juli", "Januar"]  # newest first
+    jan = b.tree.findItems("SchneeHerzoBase", Qt.MatchFlag.MatchContains | Qt.MatchFlag.MatchRecursive)[0]
     b.tree.setCurrentItem(jan)
     b.count.setValue(3)
     assert b.grid.count() == 3
+    assert b.summary.text() == "Zeigt die besten 3 von 7 Fotos."
+    # a month or the whole year: ranked across all its folders
+    b.tree.setCurrentItem(year)
+    assert b.current_folder() is None and not b.open_btn.isEnabled()
+    assert {e.rel.split("/")[1] for e in b._entries} == {"26-01-11 SchneeHerzoBase", "26-07-02 Ostsee"}
+    b.tree.setCurrentItem(jan)
     wait(app, lambda: not b._pending)
     assert all(e.rel in b._thumbs for e in b._entries)
     b.filter.setText("ostsee")

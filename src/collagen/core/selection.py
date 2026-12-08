@@ -137,6 +137,7 @@ def diverse_order(
     infos: dict[Path, PhotoInfo],
     ratings: dict[Path, Quality],
     embeddings: dict | None = None,
+    limit: int | None = None,
 ) -> list[Path]:
     """All of ``paths``, best and most varied first: the first N of the result are a
     good pick of N photos for every N.
@@ -147,7 +148,8 @@ def diverse_order(
     badly exposed, screenshots …) only follow after the rest.
 
     ``embeddings`` (CLIP, unit length) recognise the same scene even when the
-    photos differ in detail, e.g. the cake from two angles.
+    photos differ in detail, e.g. the cake from two angles. With ``limit`` only the
+    first photos are chosen (fast for large sets).
     """
     import numpy as np
 
@@ -184,7 +186,7 @@ def diverse_order(
     penalty = np.zeros(n)
     left = np.ones(n, dtype=bool)
     order: list[int] = []
-    for _ in range(n):
+    for _ in range(n if limit is None else min(n, limit)):
         value = np.where(left, score - penalty, -np.inf)
         k = int(np.argmax(value))
         order.append(k)
