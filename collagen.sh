@@ -4,6 +4,7 @@
 #   ./collagen.sh ORDNER          Ordner mit Fotos öffnen
 #   ./collagen.sh projekt.collagen
 #   ./collagen.sh render ORDNER -o januar.jpg   Collage ohne Oberfläche erzeugen
+#   ./collagen.sh archiv analysieren /mnt/nas/Fotos 2026   Fotoarchiv analysieren
 set -euo pipefail
 DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 VENV="$DIR/.venv"

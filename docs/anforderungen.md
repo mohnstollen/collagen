@@ -321,7 +321,7 @@ Entscheidung: vorerst unwichtig, da der Kalender-Editor des Anbieters selbst Tex
 
 ---
 
-## 16. Umsetzungsstand (06.12.2026)
+## 16. Umsetzungsstand (08.12.2026)
 
 | Bereich | Stand |
 |---|---|
@@ -344,7 +344,8 @@ Entscheidung: vorerst unwichtig, da der Kalender-Editor des Anbieters selbst Tex
 | Vorauswahl Stufe 1 | Schärfe, Belichtung, Serien/Dubletten (pHash + Aufnahmezeit), Qualitätswert, Sortierung, „Serien zusammenfassen“, Sammelaktionen; Analyse im Hintergrund mit Cache |
 | Smart Crop | Gesichtserkennung (YuNet, OpenCV, lokal) in der Hintergrundanalyse mit Cache; automatischer Ausschnitt hält Gesichter samt Haaren und Kinn im Feld; Layout-Bewertung und Zuordnung vermeiden Felder, die Gesichter abschneiden; Handausschnitt hat Vorrang, Zurücksetzen führt zum Smart Crop; abschaltbar; auch in Export, CLI und Vorschauen |
 | Kalender-Serienmodus | 13 Seiten (Deckblatt, Januar–Dezember) in einer Projektdatei; Zuordnung über Unterordner (`01_Januar`, `Januar`, `2027-03` …) oder Aufnahmedatum (optional Jahr); gemeinsames Format, Gestaltung, Ampel und Exportqualität, Layout pro Seite; Seitenleiste mit Vorschau, Ampel und Doppelt-Warnung; Gesamtvorschau; Fotos per Drag & Drop auf andere Seiten; Warnung bei doppelten Fotos (abschaltbar); Batch-Export `00_Deckblatt.jpg` … mit Bericht; Seiten werden nach Format-/Abstandsänderungen automatisch neu angeordnet; Rückgängig über Seiten hinweg; gemeinsamer Fotopool (Ordner für alle Seiten, beobachtet), Markierung „auch: Jan, Mär“ für schon verwendete Fotos |
-| CLI | `collagen.sh render ORDNER -o datei.jpg`, `collagen.sh kalender HAUPTORDNER -o EXPORTORDNER` |
+| Fotoarchiv (NAS) | `collagen archiv analysieren WURZEL [ORDNER…]` im Docker-Container (DXP2800, `nas/`): inkrementell, fortsetzbar, verschobene Fotos werden am Inhalt erkannt, Vorschaubilder 1600 px, Bewertung und Rangfolge pro Ordner (beste und abwechslungsreichste zuerst: Serien und Ähnliche nach hinten), Schnappschuss für Leser alle 15 min; Laptop findet das Archiv über `.collagen` oberhalb des Ordners, übernimmt Fotodaten, Analyse und Vorschauen (Pfade relativ zur Freigabe, Prüfung über Größe und Datum); Fenster „Beste Fotos“ mit Ordnerliste, Suche, Anzahl, Favoriten/Ausblenden (`favoriten.json` neben dem Archiv) |
+| CLI | `collagen.sh render ORDNER -o datei.jpg`, `collagen.sh kalender HAUPTORDNER -o EXPORTORDNER`, `collagen.sh archiv analysieren` / `status` / `beste` |
 | MVP-Reste (umgesetzt) | Felder sperren (Platz und Größe bleiben, übrige Fotos werden im freien Raum neu verteilt; auch bei Polaroid/Kreuz und quer), automatisches Speichern (Wiederherstellungsdatei, Angebot nach Absturz), Zoom „ganze Seite“/„100 % Druckgröße“ mit Strg+Mausrad und Verschieben, maximale Dateigröße beim Export (JPEG-Qualität wird gesenkt), Polaroid-Beschriftung in Handschrift (Caveat, OFL) |
 
 **Noch nicht umgesetzt:** alles aus „Später“.

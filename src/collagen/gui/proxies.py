@@ -42,6 +42,9 @@ def build_proxy(path: Path, size: int = PROXY_SIZE) -> Image.Image:
                 return im.convert("RGB")
         except OSError:
             pass
+    img = _from_archive(path, size)
+    if img is not None:
+        return img  # already on the NAS: no copy in the local cache needed
     img = load_proxy(path, size).convert("RGB")
     if cached:
         try:
@@ -51,6 +54,27 @@ def build_proxy(path: Path, size: int = PROXY_SIZE) -> Image.Image:
             os.replace(tmp, cached)
         except OSError:
             pass
+    return img
+
+
+def _from_archive(path: Path, size: int) -> Image.Image | None:
+    """The preview the NAS made, if it is large enough."""
+    from ..core.archive import lookup
+
+    try:
+        hit = lookup(path)
+        if hit is None:
+            return None
+        archive, e = hit
+        if e.preview < min(size, max(e.width, e.height)):
+            return None
+        pv = archive.preview_path(e)
+        with Image.open(pv) as im:
+            img = im.convert("RGB")
+    except (OSError, ValueError):
+        return None
+    if max(img.size) > size:
+        img.thumbnail((size, size), Image.Resampling.LANCZOS)
     return img
 
 

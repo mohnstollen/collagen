@@ -1,0 +1,23 @@
+# Collagen-Fotoarchiv auf dem UGREEN NAS (UGOS Pro, Docker → Projekt).
+#
+# Analysiert die Fotos unter /fotos/2026 alle 6 Stunden: beim ersten Mal alle,
+# danach nur neue, geänderte und verschobene. Die Ergebnisse landen im
+# versteckten Ordner „.collagen“ der Freigabe „Fotos“; die Fotos selbst
+# werden nie verändert.
+services:
+  collagen-archiv:
+    build:
+      context: ..
+      dockerfile: nas/Dockerfile
+    image: collagen-archiv:latest
+    container_name: collagen-archiv
+    restart: unless-stopped
+    # weitere Jahre einfach anhängen: "/fotos", "2025", "2026"
+    command: ["archiv", "analysieren", "/fotos", "2026", "--prozesse", "3", "--wiederholen", "6h"]
+    volumes:
+      - /volume1/Fotos:/fotos
+    environment:
+      - TZ=Europe/Berlin
+    # 3 der 4 Kerne des N100, damit das NAS nebenbei reaktionsfähig bleibt
+    cpus: 3
+    mem_limit: 2g

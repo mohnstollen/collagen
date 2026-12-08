@@ -1,0 +1,228 @@
+from __future__ import annotations
+
+import json
+import os
+import shutil
+from pathlib import Path
+
+import pytest
+
+from conftest import make_photo
+
+from collagen.core import archive as arc
+from collagen.core.archive import ArchiveAnalyzer, content_id, find_root, lookup, open_archive
+
+
+@pytest.fixture(autouse=True)
+def _isolated(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.delenv("COLLAGEN_KEIN_ARCHIV", raising=False)
+    arc.forget_archives()
+    yield
+    arc.forget_archives()
+
+
+def _tree(root: Path) -> Path:
+    """Two themed folders of 2026 like on the NAS, plus folders the NAS adds itself."""
+    a = root / "2026" / "26-01-11 SchneeHerzoBase"
+    b = root / "2026" / "26-01-13 Schneematsch Würzburg"
+    a.mkdir(parents=True)
+    b.mkdir(parents=True)
+    for i in range(6):
+        make_photo(a / f"IMG_{i}.jpg", (1600, 1200), (40 + 30 * i, 120, 200 - 25 * i),
+                   date=f"2026:01:11 1{i}:00:00", blur=(i == 2))
+    for i in range(3):
+        make_photo(b / f"PXL_{i}.jpg", (1200, 1600), (200, 60 + 50 * i, 90), date=f"2026:01:13 0{i}:30:00")
+    (root / "2026" / "@eaDir").mkdir()
+    make_photo(root / "2026" / "@eaDir" / "thumb.jpg", (200, 150))
+    (root / "2025").mkdir()
+    make_photo(root / "2025" / "alt.jpg", (800, 600))
+    return root
+
+
+def _run(root: Path, only=("2026",), **kw):
+    an = ArchiveAnalyzer(root, list(only), workers=2, log=lambda _m: None, **kw)
+    try:
+        return an.run()
+    finally:
+        an.close()
+
+
+def test_analyse_incrementally_and_recognise_moved_photos(tmp_path):
+    root = _tree(tmp_path / "Fotos")
+    st = _run(root)
+    assert st.found == 9 and st.analysed == 9 and st.failed == 0  # @eaDir and 2025 left out
+    assert (root / ".collagen" / "archiv.sqlite").is_file()
+    status = json.loads((root / ".collagen" / "status.json").read_text())
+    assert status["zustand"] == "fertig"
+
+    st = _run(root)  # nothing changed
+    assert st.analysed == 0 and st.unchanged == 9 and st.folders == 0
+
+    a = root / "2026" / "26-01-11 SchneeHerzoBase"
+    b = root / "2026" / "26-01-13 Schneematsch Würzburg"
+    shutil.move(a / "IMG_0.jpg", b / "umbenannt.jpg")  # sorted into another folder
+    (a / "IMG_1.jpg").unlink()
+    make_photo(a / "neu.jpg", (1600, 1200), (10, 200, 10))
+    st = _run(root)
+    assert (st.analysed, st.reused, st.removed) == (1, 1, 2)
+
+    arch = open_archive(root)
+    folders = {f.folder: f.photos for f in arch.folders()}
+    assert folders == {"2026/26-01-11 SchneeHerzoBase": 5, "2026/26-01-13 Schneematsch Würzburg": 4}
+    entries = arch.folder_entries("2026/26-01-11 SchneeHerzoBase")
+    assert [e.pick for e in entries] == [1, 2, 3, 4, 5]
+    assert entries[-1].rel.endswith("IMG_2.jpg")  # the blurry one comes last
+    assert "unscharf" in entries[-1].hints
+    # previews of photos that are gone are cleaned up
+    previews = list((root / ".collagen" / "vorschau").rglob("*.jpg"))
+    assert len(previews) == 9
+
+
+def test_unreadable_file_is_noted_once(tmp_path):
+    root = _tree(tmp_path / "Fotos")
+    bad = root / "2026" / "26-01-11 SchneeHerzoBase" / "kaputt.jpg"
+    bad.write_bytes(b"not a jpeg")
+    st = _run(root)
+    assert st.failed == 1 and "kaputt.jpg" in st.errors[0]
+    st = _run(root)
+    assert st.failed == 0 and st.analysed == 0  # not retried while unchanged
+
+
+def test_laptop_uses_nas_results_under_another_mount_path(tmp_path, monkeypatch):
+    nas = _tree(tmp_path / "volume1" / "Fotos")
+    _run(nas)
+    # the laptop sees the share somewhere else (copy keeps size and time)
+    laptop = tmp_path / "mnt" / "nas" / "Fotos"
+    shutil.copytree(nas, laptop)
+    folder = laptop / "2026" / "26-01-11 SchneeHerzoBase"
+    assert find_root(folder) == laptop
+    photo = folder / "IMG_3.jpg"
+
+    from collagen.core import analysis, project
+
+    def no_decoding(*_a, **_k):
+        raise AssertionError("should come from the archive")
+
+    monkeypatch.setattr(project, "read_info", no_decoding)
+    monkeypatch.setattr(analysis, "measure", no_decoding)
+    infos, failed = project.read_infos([photo])
+    assert not failed and (infos[photo].width, infos[photo].height) == (1600, 1200)
+    assert infos[photo].taken is not None
+    m = analysis.measure_file(photo)
+    assert len(m.phash) == 16
+
+    hit = lookup(photo)
+    assert hit is not None and hit[0].preview_path(hit[1]).is_file()
+
+    # a photo edited on the laptop is no longer taken from the archive
+    make_photo(photo, (1000, 1000), (0, 0, 0))
+    os.utime(photo, (1, 1))
+    assert lookup(photo) is None
+
+
+def test_archive_disabled_by_environment(tmp_path, monkeypatch):
+    root = _tree(tmp_path / "Fotos")
+    _run(root)
+    monkeypatch.setenv("COLLAGEN_KEIN_ARCHIV", "1")
+    assert lookup(root / "2026" / "26-01-11 SchneeHerzoBase" / "IMG_3.jpg") is None
+
+
+def test_favourites_first_hidden_never(tmp_path):
+    root = _tree(tmp_path / "Fotos")
+    _run(root)
+    arch = open_archive(root)
+    folder = "2026/26-01-11 SchneeHerzoBase"
+    order = [e.rel for e in arch.best(folder, 10)]
+    last, first = order[-1], order[0]
+    arch.set_favourite(last, 1)
+    arch.set_favourite(first, -1)
+    best = [e.rel for e in arch.best(folder, 3)]
+    assert best[0] == last and first not in best
+    saved = json.loads((root / ".collagen" / "favoriten.json").read_text())
+    assert saved["fotos"] == {last: 1, first: -1}
+    arc.forget_archives()
+    assert open_archive(root).favourites() == {last: 1, first: -1}
+
+
+def test_new_snapshot_is_picked_up(tmp_path):
+    root = _tree(tmp_path / "Fotos")
+    _run(root)
+    arch = open_archive(root)
+    assert len(arch.folders()) == 2
+    d = root / "2026" / "26-02-01 Fasching"
+    d.mkdir()
+    make_photo(d / "a.jpg", (900, 600))
+    _run(root)
+    assert arch.refresh(force=True)
+    assert len(arch.folders()) == 3
+
+
+def test_content_id_ignores_name_and_place(tmp_path):
+    a = make_photo(tmp_path / "a.jpg", (400, 300))
+    b = tmp_path / "x" / "b.jpg"
+    b.parent.mkdir()
+    shutil.copy(a, b)
+    assert content_id(a) == content_id(b)
+    make_photo(b, (400, 300), (1, 2, 3))
+    assert content_id(a) != content_id(b)
+
+
+def test_diverse_order_spreads_and_demotes():
+    from datetime import datetime, timedelta
+
+    from collagen.core.analysis import Metrics, Quality
+    from collagen.core.photos import PhotoInfo
+    from collagen.core.selection import diverse_order
+
+    t0 = datetime(2026, 7, 1, 8)
+    paths = [Path(f"p{i}.jpg") for i in range(6)]
+    hashes = ["ffff0000ffff0000", "ffff0000ffff0001", "ffff0000ffff0003",  # three near-identical shots
+              "0f0f0f0f0f0f0f0f", "123456789abcdef0", "fedcba9876543210"]
+    scores = [90, 89, 88, 70, 60, 95]
+    infos = {p: PhotoInfo(p, 4000, 3000, t0 + timedelta(hours=i * 2), 0, 0) for i, p in enumerate(paths)}
+    ratings = {p: Quality(Metrics(100, 0, 0, 120, 50, h), s) for p, h, s in zip(paths, hashes, scores)}
+    ratings[paths[5]].blurry = True
+    order = diverse_order(paths, infos, ratings)
+    assert sorted(order) == sorted(paths)
+    assert order[0] == paths[0]
+    # the look-alikes of p0 do not follow straight after it, the blurry one comes last
+    assert set(order[1:3]) == {paths[3], paths[4]}
+    assert order[-1] == paths[5]
+
+
+def test_parse_interval():
+    from collagen.archive_cli import parse_interval
+
+    assert parse_interval("6h") == 6 * 3600
+    assert parse_interval("30m") == 1800
+    assert parse_interval("1d") == 86400
+    assert parse_interval("90") == 90
+
+
+def test_cli_analyse_status_best(tmp_path, capsys):
+    from collagen.archive_cli import main
+
+    root = _tree(tmp_path / "Fotos")
+    assert main(["analysieren", str(root), "2026", "--prozesse", "2", "--nice", "0"]) == 0
+    assert main(["status", str(root)]) == 0
+    out = capsys.readouterr().out
+    assert "Ordner: 2, Fotos: 9" in out
+    assert main(["beste", str(root), "2026/26-01-13 Schneematsch Würzburg", "-n", "2"]) == 0
+    lines = [l for l in capsys.readouterr().out.splitlines() if l.strip()]
+    assert len(lines) == 2 and lines[0].strip().startswith("1.")
+
+
+def test_folders_usable_while_first_run_is_going(tmp_path):
+    """A long first run: finished folders are rated right away, not only at the end."""
+    root = _tree(tmp_path / "Fotos")
+    an = ArchiveAnalyzer(root, ["2026"], workers=2, log=lambda _m: None)
+    st = an.run(limit=6)  # exactly the photos of the first folder (in name order)
+    an.close()
+    assert st.analysed == 6
+    arch = open_archive(root)
+    assert [f.folder for f in arch.folders()] == ["2026/26-01-11 SchneeHerzoBase"]
+    assert len(arch.best("2026/26-01-11 SchneeHerzoBase", 3)) == 3
+    st = _run(root)  # continues with the rest
+    assert st.analysed == 3 and st.unchanged == 6
+    assert arch.refresh(force=True) and len(arch.folders()) == 2

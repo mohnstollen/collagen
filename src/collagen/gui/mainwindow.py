@@ -49,6 +49,7 @@ from PySide6.QtWidgets import (
 
 from .. import __version__
 from ..core.analysis import AnalysisCache, assess, measure_many
+from ..core.archive import Archive
 from ..core.calendar import (
     PAGE_COUNT,
     PAGE_NAMES,
@@ -516,6 +517,7 @@ class MainWindow(QMainWindow):
         act(m, "Ordner öffnen …", self.open_folder_dialog, "Ctrl+O")
         act(m, "Weiteren Ordner hinzufügen …", self.add_folder_dialog, "Ctrl+Shift+I")
         act(m, "Fotos hinzufügen …", self.add_photos_dialog, "Ctrl+I")
+        act(m, "Beste Fotos aus dem Fotoarchiv …", self.archive_browser, "Ctrl+B")
         m.addSeparator()
         act(m, "Projekt öffnen …", self.open_project_dialog, "Ctrl+Shift+O")
         act(m, "Projekt speichern", self.save_project, QKeySequence.StandardKey.Save)
@@ -1321,6 +1323,85 @@ class MainWindow(QMainWindow):
         )
         if files:
             self._import([Path(f) for f in files], use=False)
+
+    # ================================================================ photo archive (NAS)
+    def _archive_root(self) -> Path | None:
+        """The archive of the opened folders, else the one used last."""
+        from ..core.archive import find_root
+
+        for folder in self.project.folders():
+            root = find_root(folder)
+            if root is not None:
+                return root
+        if self.calendar is not None:
+            for folder in self.calendar.shared_folders:
+                root = find_root(folder)
+                if root is not None:
+                    return root
+        last = self.settings.value("archiveRoot", "")
+        if last and Archive.is_archive(Path(last)):
+            return Path(last)
+        return None
+
+    def _ask_archive_root(self) -> Path | None:
+        from ..core.archive import find_root
+
+        folder = QFileDialog.getExistingDirectory(
+            self, "Fotoarchiv wählen (die Freigabe „Fotos“ auf dem NAS)", self._last_dir())
+        if not folder:
+            return None
+        root = find_root(Path(folder))
+        if root is None:
+            QMessageBox.information(
+                self, "Kein Fotoarchiv",
+                f"In „{folder}“ (und darüber) wurde keine Analyse gefunden.\n\n"
+                "Die Analyse läuft auf dem NAS (Docker-Container „collagen-archiv“) und legt ihre "
+                "Ergebnisse im versteckten Ordner „.collagen“ der Freigabe ab. Bitte die Freigabe "
+                "„Fotos“ selbst oder einen Ordner darin wählen. Anleitung: nas/ANLEITUNG.md.")
+            return None
+        return root
+
+    def archive_browser(self) -> None:
+        from .archiveui import ArchiveBrowser
+        from ..core.archive import open_archive
+
+        root = self._archive_root() or self._ask_archive_root()
+        if root is None:
+            return
+        browser = getattr(self, "_browser", None)
+        if browser is not None and browser.archive.root == root:
+            browser.reload(force=True)
+            browser.show()
+            browser.raise_()
+            browser.activateWindow()
+            return
+        try:
+            archive = open_archive(root)
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, "Fotoarchiv", f"Das Fotoarchiv konnte nicht gelesen werden:\n{exc}")
+            return
+        self.settings.setValue("archiveRoot", str(root))
+        if browser is not None:
+            browser.close()
+            browser.deleteLater()
+        self._browser = ArchiveBrowser(archive, self)
+        self._browser.addRequested.connect(self._add_from_archive)
+        self._browser.openFolderRequested.connect(self._on_files_dropped_folder)
+        self._browser.show()
+
+    def _add_from_archive(self, paths: list[Path]) -> None:
+        missing = [p for p in paths if not p.exists()]
+        paths = [p for p in paths if p.exists()]
+        if missing:
+            self.statusBar().showMessage(
+                f"{len(missing)} Fotos gibt es nicht mehr (verschoben?) – die nächste Analyse auf dem NAS "
+                "bringt das in Ordnung.", 8000)
+        if paths:
+            self._import(paths, use=False)
+
+    def _on_files_dropped_folder(self, folder: Path) -> None:
+        """"Ganzen Ordner öffnen" in the archive window: like dropping the folder."""
+        self._on_files_dropped([Path(folder)], -1)
 
     def _on_files_dropped(self, paths: list[Path], cell: int, replace: bool = False) -> None:
         """Files from the file manager. A folder dropped into an empty project is

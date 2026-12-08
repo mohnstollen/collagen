@@ -843,3 +843,72 @@ def test_calendar_template_and_season_colors(app, win, calendar_dir):
     assert all(p.style.adjust.filter == "cool" for p in cal.pages)  # the whole calendar
     sug = w.color_suggestions()
     assert sug["season"][0].startswith("#")
+
+
+def test_archive_browser_best_photos_into_pool(app, win, tmp_path, monkeypatch):
+    """Photos analysed on the NAS: the window lists folders and the best photos,
+    which go into the pool; previews come from the archive."""
+    from conftest import make_photo
+
+    from collagen.core import archive as arc
+    from collagen.core.archive import ArchiveAnalyzer
+
+    arc.forget_archives()
+    root = tmp_path / "Fotos"
+    for folder, n in (("2026/26-01-11 SchneeHerzoBase", 7), ("2026/26-07-02 Ostsee", 4)):
+        d = root / folder
+        d.mkdir(parents=True)
+        for i in range(n):
+            make_photo(d / f"IMG_{i}.jpg", (1600, 1200), (30 * i, 100, 200 - 20 * i), date=f"2026:01:11 1{i}:00:00")
+    an = ArchiveAnalyzer(root, ["2026"], workers=2, log=lambda _m: None)
+    an.run()
+    an.close()
+
+    folder = root / "2026" / "26-01-11 SchneeHerzoBase"
+    win.open_folder(folder)
+    w = win
+    wait(app, lambda: len(w.ratings) == 7)
+    # the archive is found from the opened folder, no question asked
+    monkeypatch.setattr(w, "_ask_archive_root", lambda: pytest.fail("should find the archive"))
+    w.archive_browser()
+    b = w._browser
+    wait(app, lambda: b.isVisible())
+    assert "11 Fotos in 2 Ordnern" in b.state.text()
+    # newest folder first
+    assert b.current_folder() == "2026/26-07-02 Ostsee"
+    year = b.tree.topLevelItem(0)
+    jan = next(year.child(i) for i in range(year.childCount())
+               if year.child(i).data(0, Qt.ItemDataRole.UserRole + 1).endswith("SchneeHerzoBase"))
+    b.tree.setCurrentItem(jan)
+    b.count.setValue(3)
+    assert b.grid.count() == 3
+    wait(app, lambda: not b._pending)
+    assert all(e.rel in b._thumbs for e in b._entries)
+    b.filter.setText("ostsee")
+    assert jan.isHidden()
+    b.filter.setText("")
+
+    # favourite: always first
+    last_rel = b._entries[-1].rel
+    b.grid.item(2).setSelected(True)
+    b._mark(1)
+    assert b._entries[0].rel == last_rel and b.grid.item(0).text().startswith("★")
+
+    # into the pool of a fresh project
+    w.new_project()
+    w.undo.setClean()
+    b.grid.clearSelection()
+    b.grid.item(0).setSelected(True)
+    b.grid.item(1).setSelected(True)
+    b.add_btn.click()
+    assert len(w.project.photos) == 2
+    assert root / last_rel in w.project.photos
+
+    # previews for the canvas come from the NAS preview, not from the original
+    from collagen.gui import proxies
+
+    monkeypatch.setattr(proxies, "load_proxy", lambda *_a, **_k: pytest.fail("original decoded"))
+    img = proxies.build_proxy(folder / "IMG_4.jpg", 320)
+    assert max(img.size) == 320
+    b.close()
+    arc.forget_archives()

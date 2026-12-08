@@ -1,4 +1,4 @@
-"""Entry point: ``collagen`` starts the GUI, ``collagen render`` / ``collagen kalender`` the command line."""
+"""Entry point: ``collagen`` starts the GUI, ``collagen render`` / ``kalender`` / ``archiv`` the command line."""
 
 from __future__ import annotations
 
@@ -15,6 +15,10 @@ def main() -> int:
         from .cli import calendar_main
 
         return calendar_main(argv[1:])
+    if argv and argv[0] in ("archiv", "archive"):
+        from .archive_cli import main as archive_main
+
+        return archive_main(argv[1:])
     from .gui.app import run
 
     return run(argv)

@@ -132,9 +132,62 @@ def similar_photos(
     return [p for _r, _s, p in scored[:limit]]
 
 
+def diverse_order(
+    paths: list[Path], infos: dict[Path, PhotoInfo], ratings: dict[Path, Quality]
+) -> list[Path]:
+    """All of ``paths``, best and most varied first: the first N of the result are a
+    good pick of N photos for every N.
+
+    Greedy: each step takes the photo with the best score after penalties for
+    looking like (perceptual hash) or being taken shortly before/after a photo
+    already chosen. Series members other than the best and flagged photos (blurry,
+    badly exposed) only follow after the rest.
+    """
+    import numpy as np
+
+    n = len(paths)
+    if n <= 1:
+        return list(paths)
+    score = np.array([_score(ratings.get(p)) for p in paths], dtype=np.float64)
+    for i, p in enumerate(paths):
+        q = ratings.get(p)
+        if _flagged(q):
+            score[i] -= 100
+        if q is not None and q.group is not None and not q.best_in_group:
+            score[i] -= 60
+    hashes = np.zeros(n, dtype=np.uint64)
+    has_hash = np.zeros(n, dtype=bool)
+    for i, p in enumerate(paths):
+        q = ratings.get(p)
+        if q is not None and q.metrics.phash:
+            hashes[i] = np.uint64(int(q.metrics.phash, 16))
+            has_hash[i] = True
+    times = np.array([_when(infos.get(p)) for p in paths], dtype=np.float64)
+    has_time = np.array([infos.get(p) is not None and infos[p].taken is not None for p in paths])
+    span = float(times[has_time].max() - times[has_time].min()) if has_time.sum() > 1 else 0.0
+    window = min(86400.0, max(120.0, span / 24))  # "same moment" for this folder
+    penalty = np.zeros(n)
+    left = np.ones(n, dtype=bool)
+    order: list[int] = []
+    for _ in range(n):
+        value = np.where(left, score - penalty, -np.inf)
+        k = int(np.argmax(value))
+        order.append(k)
+        left[k] = False
+        if has_hash[k]:
+            bits = np.unpackbits((hashes ^ hashes[k]).view(np.uint8).reshape(n, 8), axis=1).sum(axis=1)
+            look = np.clip(1 - bits / 26.0, 0, 1) * has_hash  # 0 bits: same picture
+            penalty = np.maximum(penalty, 45 * look)
+        if has_time[k]:
+            near = np.clip(1 - np.abs(times - times[k]) / window, 0, 1) * has_time
+            penalty = np.maximum(penalty, 20 * near)
+    return [paths[i] for i in order]
+
+
 __all__ = [
     "MANY_PHOTOS",
     "auto_select",
+    "diverse_order",
     "average_size_cm",
     "similar_photos",
     "suggested_count",

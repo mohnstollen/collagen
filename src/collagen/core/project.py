@@ -415,10 +415,18 @@ class Project:
 
 def read_infos(paths: list[Path]) -> tuple[dict[Path, PhotoInfo], list[Path]]:
     """Read metadata; returns infos and the paths that could not be read."""
+    from .archive import lookup
+
     infos, failed = {}, []
     for p in paths:
         try:
-            infos[p] = read_info(p)
+            st = p.stat()
+            hit = lookup(p, st)  # analysed on the NAS: no need to open the file over the network
+            if hit is not None and hit[1].width:
+                e = hit[1]
+                infos[p] = PhotoInfo(p, e.width, e.height, e.taken, st.st_mtime, st.st_size)
+            else:
+                infos[p] = read_info(p)
         except (OSError, ValueError, SyntaxError):
             failed.append(p)
     return infos, failed

@@ -131,7 +131,13 @@ def measure_file(path: Path, cache: AnalysisCache | None = None) -> Metrics:
         m = cache.get(key)
         if m is not None:
             return m
-    m = measure(load_proxy(path, ANALYSIS_SIZE))
+    from .archive import lookup
+
+    hit = lookup(path)  # analysed on the NAS
+    if hit is not None and hit[1].metrics is not None:
+        m = hit[1].metrics
+    else:
+        m = measure(load_proxy(path, ANALYSIS_SIZE))
     if cache is not None:
         cache.put(key, m)
     return m

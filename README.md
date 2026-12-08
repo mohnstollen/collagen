@@ -197,6 +197,21 @@ Collagen analysiert die Fotos im Hintergrund:
 - **Bearbeiten → Serien: nur das beste Foto verwenden** bzw. **Unscharfe und fehlbelichtete
   Fotos nicht verwenden** – die Fotos bleiben im Pool, es wird nichts gelöscht
 
+### Fotoarchiv auf dem NAS (beste Fotos pro Ordner)
+
+Für große Sammlungen (zehntausende Fotos) analysiert ein Docker-Container auf dem NAS alle
+Fotos im Hintergrund: beim ersten Mal alle, danach nur neue, geänderte und verschobene.
+Ergebnisse und Vorschaubilder liegen im versteckten Ordner `.collagen` der Foto-Freigabe;
+die Fotos selbst werden nie verändert. Einrichtung: [nas/ANLEITUNG.md](nas/ANLEITUNG.md).
+
+- **Datei → Beste Fotos aus dem Fotoarchiv …** (Strg+B): Ordnerliste (neueste oben, mit Suche),
+  rechts die besten und abwechslungsreichsten Fotos des Ordners, Anzahl einstellbar; ziehen,
+  doppelklicken oder „In den Fotopool“
+- **★ Favorit** (F) steht immer vorne, **Ausblenden** (H) wird nicht mehr vorgeschlagen –
+  gespeichert neben dem Archiv, gilt also auf jedem Rechner
+- Wird ein Ordner aus der Freigabe geöffnet, übernimmt Collagen Bewertung, Gesichter und
+  Vorschaubilder vom NAS: kein Warten auf die Analyse, kaum Datenverkehr über das WLAN
+
 ### Formate (Profile)
 
 Vorbelegt ist *Lidl Fotos – Wandkalender A3 hoch* (305,49 × 316,24 mm, 300 dpi → 3608 × 3735 px)
@@ -224,6 +239,14 @@ Ganzer Kalender ohne Oberfläche (aus Unterordnern, nach Datum oder aus einem ge
 
 ```bash
 ~/collagen/collagen.sh kalender ~/Bilder/Kalender_2027 -o ~/Bilder/Kalender_2027/Export
+```
+
+Fotoarchiv analysieren (läuft normalerweise im Docker-Container auf dem NAS):
+
+```bash
+~/collagen/collagen.sh archiv analysieren /mnt/nas/Fotos 2026
+~/collagen/collagen.sh archiv status /mnt/nas/Fotos
+~/collagen/collagen.sh archiv beste /mnt/nas/Fotos "2026/26-01-11 SchneeHerzoBase" -n 10
 ```
 
 ## Entwicklung
