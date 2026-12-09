@@ -161,6 +161,59 @@ def test_new_snapshot_is_picked_up(tmp_path):
     assert len(arch.folders()) == 3
 
 
+def test_slow_copy_never_blocks_lookups(tmp_path, monkeypatch):
+    """Copying a new snapshot over a slow network must not stop lookups
+    (they run in the GUI thread while a project opens or a page changes)."""
+    import threading
+    import time
+
+    root = _tree(tmp_path / "Fotos")
+    _run(root)
+    photo = root / "2026" / "26-01-11 SchneeHerzoBase" / "IMG_3.jpg"
+    arch = open_archive(root)
+    assert arch.entry(photo) is not None
+    d = root / "2026" / "26-02-01 Fasching"
+    d.mkdir()
+    make_photo(d / "a.jpg", (900, 600))
+    _run(root)
+
+    gate = threading.Event()
+    real_copy = shutil.copyfile
+
+    def slow_copy(src, dst, **kw):
+        gate.wait(10)  # the network is slow
+        return real_copy(src, dst, **kw)
+
+    monkeypatch.setattr(arc.shutil, "copyfile", slow_copy)
+    t0 = time.monotonic()
+    assert arc.archive_for(photo) is arch
+    assert not arch.refresh(force=True, wait=False)  # starts the copy, returns at once
+    assert arch.copying()
+    assert arch.entry(photo) is not None and len(arch.folders()) == 2  # old state still served
+    assert time.monotonic() - t0 < 2
+    before = arch.generation
+    gate.set()
+    arch._copying.join(10)
+    assert not arch.copying() and arch.generation == before + 1
+    assert len(arch.folders()) == 3
+    assert not arch.refresh(force=True)  # copy carries the NAS time: nothing new
+
+
+def test_background_open_uses_earlier_copy(tmp_path, monkeypatch):
+    root = _tree(tmp_path / "Fotos")
+    _run(root)
+    assert len(open_archive(root).folders()) == 2
+    arc.forget_archives()
+    d = root / "2026" / "26-02-01 Fasching"
+    d.mkdir()
+    make_photo(d / "a.jpg", (900, 600))
+    _run(root)
+    arch = open_archive(root, wait=False)  # earlier local copy: shown at once
+    if arch._copying is not None:
+        arch._copying.join(10)
+    assert len(arch.folders()) == 3
+
+
 def test_content_id_ignores_name_and_place(tmp_path):
     a = make_photo(tmp_path / "a.jpg", (400, 300))
     b = tmp_path / "x" / "b.jpg"

@@ -12,6 +12,7 @@ from PySide6.QtWidgets import QApplication
 from ..core.project import FILE_SUFFIX
 from .mainwindow import MainWindow
 from .theme import apply_theme
+from .watchdog import Watchdog
 
 
 def run(argv: list[str]) -> int:
@@ -21,6 +22,7 @@ def run(argv: list[str]) -> int:
     app.setDesktopFileName("collagen")
     install_translations(app)
     app.setWindowIcon(QIcon(str(Path(__file__).resolve().parents[1] / "data" / "collagen.svg")))
+    app._watchdog = Watchdog(app)  # notes where the program hangs, if it ever does
     win = MainWindow()
     mode = str(win.settings.value("theme", "system"))
     if mode != "system":

@@ -1376,7 +1376,11 @@ class MainWindow(QMainWindow):
             browser.activateWindow()
             return
         try:
-            archive = open_archive(root)
+            self.setCursor(Qt.CursorShape.WaitCursor)
+            try:
+                archive = open_archive(root, wait=False)  # a newer state follows in the background
+            finally:
+                self.unsetCursor()
         except Exception as exc:  # noqa: BLE001
             QMessageBox.warning(self, "Fotoarchiv", f"Das Fotoarchiv konnte nicht gelesen werden:\n{exc}")
             return

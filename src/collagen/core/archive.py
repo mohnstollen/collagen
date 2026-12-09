@@ -707,9 +707,18 @@ class Choice:
 
 
 class Archive:
-    """Read access to an archive from the laptop (local copy of the snapshot)."""
+    """Read access to an archive from the laptop (local copy of the snapshot).
 
-    def __init__(self, root: Path, cache_dir: Path | None = None):
+    The snapshot is copied over the network (tens of MB). That never happens
+    while holding the lock the queries use, and a periodic refresh copies in
+    the background: the program must not stand still while the NAS publishes
+    a new state (every 15 minutes during an analysis)."""
+
+    def __init__(self, root: Path, cache_dir: Path | None = None, wait: bool = True):
+        """``wait``: fetch a newer snapshot before returning. Otherwise that
+        happens in the background and the copy of an earlier session is used
+        meanwhile – without one, the first copy is always waited for (reading
+        every photo over the network instead would be slower still)."""
         self.root = Path(root)
         if cache_dir is None:
             base = os.environ.get("XDG_CACHE_HOME") or os.path.join(Path.home(), ".cache")
@@ -723,44 +732,95 @@ class Archive:
         self._checked = 0.0
         self._favourites: dict[str, int] | None = None
         self._fav_local = cache_dir / f"{tag}-favoriten.json"
-        self.refresh(force=True)
+        self._copying: threading.Thread | None = None
+        self.generation = 0  # counts the snapshots taken over (to notice a background copy)
+        for old in cache_dir.glob(f"{self.local.name}.*.tmp"):  # copies interrupted by the end of a program
+            try:
+                if time.time() - old.stat().st_mtime > 600:
+                    old.unlink()
+            except OSError:
+                pass
+        if self.local.exists():  # copy of an earlier session: usable at once
+            self._open_local()
+        self.refresh(force=True, wait=wait or self._db is None)
 
     @staticmethod
     def is_archive(root: Path) -> bool:
         return (Path(root) / DIR / SNAPSHOT).is_file()
 
     # ------------------------------------------------------------------ snapshot
-    def refresh(self, force: bool = False) -> bool:
+    def refresh(self, force: bool = False, wait: bool | None = None) -> bool:
         """Copy the snapshot again if the analyser published a new one.
-        Returns True if the data changed."""
+
+        ``force``: check now (otherwise at most once a minute). ``wait``: copy
+        before returning (default: when forced) – else in a background thread.
+        Returns True if the data changed (always False in the background)."""
+        if wait is None:
+            wait = force
         with self._lock:
             now = time.monotonic()
             if not force and now - self._checked < 60:
                 return False
             self._checked = now
-            remote = self.root / DIR / SNAPSHOT
-            try:
-                st = remote.stat()
-            except OSError:
-                return False
-            stamp = (st.st_size, st.st_mtime_ns)
+        remote = self.root / DIR / SNAPSHOT
+        try:
+            st = remote.stat()
+        except OSError:
+            return False
+        stamp = (st.st_size, st.st_mtime_ns)
+        with self._lock:
             if stamp == self._stamp and self._db is not None:
                 return False
-            tmp = self.local.with_suffix(".tmp")
+            running = self._copying is not None and self._copying.is_alive()
+            if not wait:
+                if not running:
+                    self._copying = threading.Thread(target=self._copy, args=(remote, stamp), daemon=True,
+                                                     name="archiv-kopie")
+                    self._copying.start()
+                return False
+        if running:
+            self._copying.join()
+            with self._lock:
+                if stamp == self._stamp and self._db is not None:
+                    return True
+        return self._copy(remote, stamp)
+
+    def _copy(self, remote: Path, stamp: tuple[int, int]) -> bool:
+        """Copy the snapshot (slow, over the network: without the lock) and switch to it."""
+        tmp = self.local.with_name(f"{self.local.name}.{threading.get_ident()}.tmp")
+        try:
+            shutil.copyfile(remote, tmp)
+            # the copy gets the time of the NAS file as it was before copying: if the NAS
+            # published again meanwhile, the next check notices that
+            os.utime(tmp, ns=(stamp[1], stamp[1]))
+        except OSError:
+            tmp.unlink(missing_ok=True)
+            return False
+        with self._lock:
+            if self._db is not None:
+                self._db.close()
+                self._db = None
             try:
-                shutil.copyfile(remote, tmp)
-                if self._db is not None:
-                    self._db.close()
-                    self._db = None
                 os.replace(tmp, self.local)
             except OSError:
-                if self._db is None and self.local.exists():
-                    pass  # work with the last copy
-                else:
-                    return False
-            self._db = sqlite3.connect(f"file:{self.local}?mode=ro", uri=True, check_same_thread=False)
-            self._stamp = stamp
-            return True
+                tmp.unlink(missing_ok=True)
+            self._open_local()
+        return True
+
+    def _open_local(self) -> None:
+        with self._lock:
+            try:
+                st = self.local.stat()
+                self._db = sqlite3.connect(f"file:{self.local}?mode=ro", uri=True, check_same_thread=False)
+                self._stamp = (st.st_size, st.st_mtime_ns)
+                self.generation += 1
+            except (OSError, sqlite3.Error):
+                self._db, self._stamp = None, None
+
+    def copying(self) -> bool:
+        """A newer snapshot is being copied in the background."""
+        t = self._copying
+        return t is not None and t.is_alive()
 
     def _query(self, sql: str, args=()) -> list:
         with self._lock:
@@ -1090,7 +1150,7 @@ def archive_for(path: Path) -> Archive | None:
         a = _archives.get(root)
     if a is None:
         try:
-            a = Archive(root)
+            a = Archive(root, wait=False)  # never wait for the network here (called while opening photos)
         except (OSError, sqlite3.Error):
             return None
         with _lookup_lock:
@@ -1100,16 +1160,18 @@ def archive_for(path: Path) -> Archive | None:
     return a
 
 
-def open_archive(root: Path) -> Archive:
+def open_archive(root: Path, wait: bool = True) -> Archive:
+    """The archive at ``root``, with the newest snapshot (``wait=False``: a newer
+    snapshot is fetched in the background if there is already a local copy)."""
     root = Path(root)
     with _lookup_lock:
         a = _archives.get(root)
     if a is None:
-        a = Archive(root)
+        a = Archive(root, wait=wait)
         with _lookup_lock:
-            _archives[root] = a
+            a = _archives.setdefault(root, a)
     else:
-        a.refresh(force=True)
+        a.refresh(force=True, wait=wait or a._db is None)
     return a
 
 

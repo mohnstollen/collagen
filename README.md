@@ -241,6 +241,15 @@ die Fotos selbst werden nie verändert. Einrichtung: [nas/ANLEITUNG.md](nas/ANLE
   Menschen, Essen …), Erkennen derselben Szene aus anderem Blickwinkel; Screenshots,
   Dokumente, Kassenzettel und Fotos von Displays wandern nach hinten. Die Bewertung fließt
   auch in „Automatisch auswählen“ und die Qualitätshinweise im Fotopool ein
+- Den Stand des NAS holt Collagen als Kopie auf den Laptop (`~/.cache/collagen/archiv/`). Einen
+  neueren Stand kopiert es im Hintergrund, bis dahin gilt der vorige – das Programm wartet nie auf
+  das Netzwerk. Wer das Archiv einmal ganz abschalten will: `COLLAGEN_KEIN_ARCHIV=1 ~/collagen/collagen.sh`
+
+### Wenn das Fenster nicht mehr reagiert
+
+Steht Collagen länger als 5 Sekunden still, notiert es die Stelle im Programm in
+`~/.cache/collagen/haenger.log` (und eine Zeile im Terminal). Diese Datei hilft bei der Fehlersuche.
+Die Terminalmeldung `qt.qpa.services: Failed to register with host portal` ist harmlos.
 
 ### Formate (Profile)
 

@@ -320,8 +320,11 @@ class ArchiveBrowser(QDialog):
 
     # ------------------------------------------------------------------ tree
     def reload(self, force: bool = False) -> None:
+        """Show the archive again; ``force``: fetch a newer state from the NAS
+        (in the background – the window shows it as soon as it is there)."""
         if force:
-            self.archive.refresh(force=True)
+            self.archive.refresh(force=True, wait=False)
+            self._await_copy(self.archive.generation)
         self._cache.clear()
         self._emb_cache.clear()
         self._place_cache.clear()
@@ -406,6 +409,8 @@ class ArchiveBrowser(QDialog):
         if not folders:
             text = ("Noch keine Ergebnisse. Die Analyse auf dem NAS läuft vielleicht noch – "
                     "Zwischenstände erscheinen etwa alle 15 Minuten.")
+        if self.archive.copying():
+            text += " · Hole den neuen Stand vom NAS …"
         self.state.setText(text)
         self._apply_filter(self.filter.text())
         select = items.get(current) if current else None
@@ -418,6 +423,13 @@ class ArchiveBrowser(QDialog):
             self._show_scope(select)
         else:
             self._show_scope(None)
+
+    def _await_copy(self, before: int) -> None:
+        """Reload when the background copy of a newer snapshot is done."""
+        if self.archive.copying():
+            QTimer.singleShot(500, lambda: self._await_copy(before))
+        elif self.archive.generation != before and self.isVisible():
+            self.reload()
 
     def current_scope(self) -> str | None:
         item = self.tree.currentItem() if hasattr(self, "tree") else None
