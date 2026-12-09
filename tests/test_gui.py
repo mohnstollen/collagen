@@ -134,6 +134,58 @@ def test_open_folder_and_interact(app, win, photo_dir, tmp_path):
     assert [(c.path, c.rect.to_list()) for c in w.project.cells] == cells
 
 
+def test_open_project_shows_progress_and_can_be_cancelled(app, win, photo_dir, tmp_path, monkeypatch):
+    """Photos on a slow network: opening shows progress, the window keeps
+    responding, and "Abbrechen" keeps the project that was open."""
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QProgressDialog
+
+    from collagen.core import project as project_mod
+
+    w = win
+    open_and_fill(app, w, photo_dir)
+    path = tmp_path / "netz.collagen"
+    w.project_path = path
+    assert w.save_project()
+    real = project_mod.read_info
+
+    def slow(p):
+        time.sleep(0.25)
+        return real(p)
+
+    monkeypatch.setattr(project_mod, "read_info", slow)
+    ticks, seen = [], []
+    timer = QTimer()
+    timer.timeout.connect(lambda: ticks.append(1))
+    timer.start(50)
+
+    def look():
+        dlg = next((d for d in w.findChildren(QProgressDialog) if d.isVisible()), None)
+        if dlg is not None:
+            seen.append(dlg.labelText())
+
+    QTimer.singleShot(700, look)
+    w.open_project(path)
+    timer.stop()
+    assert len(w.infos) == 5 and len(ticks) >= 10  # the GUI kept running while reading
+    assert seen and seen[0].startswith("Lese Fotos")
+    assert "Geöffnet: 5 Fotos" in w.statusBar().currentMessage()
+
+    # cancel: the open project stays
+    w.new_project()
+    w.undo.setClean()
+    before = w.project
+
+    def cancel():
+        for d in w.findChildren(QProgressDialog):  # perhaps not shown yet (appears after 0.3 s)
+            d.canceled.emit()  # as the "Abbrechen" button does
+
+    QTimer.singleShot(500, cancel)
+    w.open_project(path)
+    assert w.project is before and not w.project.photos
+    assert "abgebrochen" in w.statusBar().currentMessage()
+
+
 def test_export_from_gui(app, win, photo_dir, tmp_path, monkeypatch):
     from PySide6.QtWidgets import QFileDialog, QMessageBox
 
@@ -163,6 +215,74 @@ def test_folder_watch_updates_pool(app, win, photo_dir):
     assert "e_hoch.png" not in names and "f_neu.jpg" not in names  # new photos go to the pool only
     assert any(p.name == "f_neu.jpg" for p in w.project.photos)
     assert "neues Foto im Fotopool" in w.statusBar().currentMessage()
+
+
+def test_remove_unused_photos_from_pool(app, win, photo_dir, tmp_path, monkeypatch):
+    from conftest import make_photo
+    from PySide6.QtWidgets import QMessageBox
+
+    from collagen.core.project import Project
+
+    w = win
+    w.open_folder(photo_dir)
+    keep = w.project.photos[:2]
+    w.add_to_collage(keep)
+    wait(app, layout_ready(w))
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+    w.remove_unused_dialog()
+    assert sorted(w.project.photos) == sorted(keep) and not w.project.excluded
+    assert "3 unbenutzte Fotos" in w.statusBar().currentMessage()
+    # the watched folder does not bring them back, but new photos still come
+    make_photo(photo_dir / "f_neu.jpg", (2000, 1500))
+    w._check_folder()
+    assert {p.name for p in w.project.photos} == {p.name for p in keep} | {"f_neu.jpg"}
+    # saved with the project
+    path = tmp_path / "p.collagen"
+    w.project.save(path)
+    assert len(Project.load(path).dismissed) == 3
+    # added again on purpose: back in the pool
+    w._import([photo_dir / "a_quer.jpg"], use=False)
+    assert photo_dir / "a_quer.jpg" in w.project.photos and photo_dir / "a_quer.jpg" not in w.project.dismissed
+    w.undo.undo()
+    w.undo.undo()
+    w.undo.undo()
+    assert len(w.project.photos) == 5
+
+
+def test_calendar_remove_unused_this_page_or_all(app, win, calendar_dir, photo_dir, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+
+    w = win
+    cal = open_calendar(app, w, calendar_dir, use=False)
+    monkeypatch.setattr(w, "_ask_folder_scope", lambda folder: "all")
+    w.open_folder(photo_dir)  # shared pool on every page
+    w.show_page(1)
+    used = w.project.photos[0]
+    w.add_to_collage([used])
+    wait(app, layout_ready(w))
+    pressed = {}
+
+    def fake_exec(box):
+        buttons = {b.text(): b for b in box.buttons()}
+        pressed["texts"] = list(buttons)
+        box._clicked = buttons[next(t for t in buttons if t.startswith(pressed["want"]))]
+        return 0
+
+    monkeypatch.setattr(QMessageBox, "exec", fake_exec)
+    monkeypatch.setattr(QMessageBox, "clickedButton", lambda box: box._clicked)
+    pressed["want"] = "Nur diese Seite"
+    w.remove_unused_dialog()
+    assert cal.pages[1].photos == [used]
+    assert len(cal.pages[2].photos) > 1  # other pages untouched
+    w.show_page(2)
+    w.show_page(1)
+    assert cal.pages[1].photos == [used]  # the shared pool does not refill this page
+    pressed["want"] = "Alle Seiten"
+    w.remove_unused_dialog()
+    assert all(set(p.photos) == {c.path for c in p.cells} for p in cal.pages)
+    assert set(cal.shared) <= {used}
+    w._check_folder()
+    assert all(set(p.photos) == {c.path for c in p.cells} for p in cal.pages)
 
 
 def test_drag_from_pool_adds_and_remove_button(app, win, photo_dir):
@@ -890,6 +1010,12 @@ def test_archive_browser_best_photos_into_pool(app, win, tmp_path, monkeypatch):
     b.faces.setCurrentIndex(1)
     assert b.grid.count() == 0 and b.summary.text().startswith("Keine Fotos passen")
     b.faces.setCurrentIndex(0)
+    # only portrait / only landscape (all synthetic photos are landscape)
+    b.shape.setCurrentIndex(1)
+    assert b.grid.count() == 0
+    b.shape.setCurrentIndex(2)
+    assert b.grid.count() == 3
+    b.shape.setCurrentIndex(0)
     # a month or the whole year: ranked across all its folders
     b.tree.setCurrentItem(year)
     assert b.current_folder() is None and not b.open_btn.isEnabled()

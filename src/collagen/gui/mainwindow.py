@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import json
 import os
+import threading
+import time
 from copy import deepcopy
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QFileSystemWatcher, QSettings, QSize, Qt, QTimer
+from PySide6.QtCore import QEventLoop, QFileSystemWatcher, QSettings, QSize, Qt, QTimer
 from PySide6.QtGui import (
     QAction,
     QActionGroup,
@@ -553,6 +555,8 @@ class MainWindow(QMainWindow):
         act(m, "Automatisch auswählen …", self.auto_select_dialog, "Ctrl+Shift+A")
         act(m, "Serien: nur das beste Foto verwenden", self.use_best_of_series)
         act(m, "Unscharfe und fehlbelichtete Fotos nicht verwenden", self.drop_flagged)
+        m.addSeparator()
+        act(m, "Unbenutzte Fotos aus dem Pool entfernen …", self.remove_unused_dialog)
 
         m = self.menuBar().addMenu("&Ansicht")
         for chk, text in ((self.chk_guides, "Hilfslinien"), (self.chk_zones, "Sperrzonen"), (self.chk_ampel, "Ampel")):
@@ -605,6 +609,7 @@ class MainWindow(QMainWindow):
         self.pool.toggleUsed.connect(self._toggle_used)
         self.pool.toggleFocus.connect(self._toggle_focus)
         self.pool.removeRequested.connect(self._remove_photos)
+        self.pool.removeUnusedRequested.connect(self.remove_unused_dialog)
         self.pool.filesDropped.connect(lambda paths: self._import(paths, use=False))
         self.pool.removeFromCollage.connect(self._remove_cell)
         self.proxies.ready.connect(lambda _p: self._thumb_timer.start())
@@ -1530,10 +1535,63 @@ class MainWindow(QMainWindow):
             if shared:  # gone from every page's pool (pages that use it keep it)
                 cal.remove_shared(shared)
             self.project.remove_photos(paths)
+            self.project.dismissed.update(paths)  # a watched folder must not bring them back
 
         self.change("Fotos entfernen", fn, relayout=True)
         self._refresh_pool()
         self._reassess()
+
+    def remove_unused_dialog(self) -> None:
+        """Bearbeiten → Unbenutzte Fotos aus dem Pool entfernen: keeps only the
+        photos that are in the collage (in a calendar: on this page or all pages)."""
+        cal = self.calendar
+        here = len(self.project.unused_photos())
+        pages: list[int] | None = None
+        note = ("Die Fotos selbst bleiben, wo sie sind – nur der Fotopool wird kleiner, und das Projekt "
+                "öffnet schneller. Ein beobachteter Ordner holt sie nicht zurück, neu hinzukommende Fotos "
+                "erscheinen aber weiterhin. Rückgängig mit Strg+Z.")
+        if cal is None:
+            if not here:
+                self.statusBar().showMessage("Alle Fotos im Fotopool sind in der Collage.", 6000)
+                return
+            if QMessageBox.question(
+                self, "Unbenutzte Fotos entfernen",
+                f"{here} Foto{'s' if here != 1 else ''}, die nicht in der Collage {'sind' if here != 1 else 'ist'}, "
+                f"aus dem Fotopool entfernen?\n\n{note}",
+            ) != QMessageBox.StandardButton.Yes:
+                return
+        else:
+            unused = cal.unused_photos()
+            total = sum(len(u) for u in unused.values())
+            if not total:
+                self.statusBar().showMessage("Auf keiner Seite liegen unbenutzte Fotos im Fotopool.", 6000)
+                return
+            box = QMessageBox(self)
+            box.setWindowTitle("Unbenutzte Fotos entfernen")
+            box.setIcon(QMessageBox.Icon.Question)
+            box.setText(f"Fotos, die auf keinem Kalenderblatt verwendet werden, aus dem Fotopool entfernen?\n\n"
+                        f"Diese Seite: {here} · alle Seiten zusammen: {total}\n\n{note}")
+            b_here = box.addButton(f"Nur diese Seite ({here})", QMessageBox.ButtonRole.AcceptRole) if here else None
+            b_all = box.addButton(f"Alle Seiten ({total})", QMessageBox.ButtonRole.AcceptRole)
+            box.addButton("Abbrechen", QMessageBox.ButtonRole.RejectRole)
+            box.setDefaultButton(b_here or b_all)
+            box.exec()
+            if box.clickedButton() == b_here:
+                pages = [cal.current]
+            elif box.clickedButton() != b_all:
+                return
+        count = 0
+
+        def fn():
+            nonlocal count
+            count = cal.remove_unused(pages) if cal is not None else len(self.project.remove_unused())
+
+        self.change("Unbenutzte Fotos entfernen", fn)
+        self._refresh_pool()
+        self._reassess()
+        self.statusBar().showMessage(
+            f"{count} unbenutzte Foto{'s' if count != 1 else ''} aus dem Fotopool entfernt (Strg+Z holt sie zurück).",
+            10000)
 
     # ================================================================ quality analysis
     def analyze(self, paths: list[Path]) -> None:
@@ -1961,7 +2019,8 @@ class MainWindow(QMainWindow):
             return
         current = set(scan_folder(folder))
         known = {p for p in cal.shared if p.parent == folder}
-        new = sorted(p for p in current - known if p not in self._ignored_files)
+        dismissed = set().union(*(page.dismissed for page in cal.pages))
+        new = sorted(p for p in current - known if p not in self._ignored_files and p not in dismissed)
         gone = sorted(known - current)
         if not new and not gone:
             return
@@ -1998,7 +2057,7 @@ class MainWindow(QMainWindow):
             return
         current = set(scan_folder(folder))
         known = {p for p in self.project.photos if p.parent == folder}
-        new = sorted(p for p in current - known if p not in self._ignored_files)
+        new = sorted(p for p in current - known if p not in self._ignored_files and p not in self.project.dismissed)
         gone = sorted(p for p in known - current)
         if not new and not gone:
             return
@@ -2108,7 +2167,8 @@ class MainWindow(QMainWindow):
         except (OSError, ValueError, KeyError, TypeError) as exc:
             QMessageBox.critical(self, "Wiederherstellen", f"Wiederherstellen fehlgeschlagen:\n{exc}")
             return False
-        self._show_document(doc, Path(original) if original else None)
+        if not self._show_document(doc, Path(original) if original else None):
+            return False
         self.undo.resetClean()  # unsaved until the user saves
         self._update_title()
         self.statusBar().showMessage("Änderungen wiederhergestellt – bitte speichern.", 10000)
@@ -2120,18 +2180,72 @@ class MainWindow(QMainWindow):
         except (OSError, ValueError, KeyError, TypeError) as exc:
             QMessageBox.critical(self, "Projekt öffnen", f"Das Projekt konnte nicht geöffnet werden:\n{exc}")
             return
-        self._show_document(doc, Path(path))
-        self.clear_recovery()
+        if self._show_document(doc, Path(path)):
+            self.clear_recovery()
 
-    def _show_document(self, doc, path: Path | None) -> None:
+    def _read_infos_shown(self, paths: list[Path], title: str) -> tuple[dict, list] | None:
+        """``read_infos`` in the background with a progress window: over the network
+        that can take a while, and the window must keep saying that it works.
+        None if the user cancelled."""
+        if not paths:
+            return {}, []
+        dlg = QProgressDialog(f"Lese {len(paths)} Fotos …", "Abbrechen", 0, len(paths), self)
+        dlg.setWindowTitle(title)
+        dlg.setWindowModality(Qt.WindowModality.WindowModal)
+        dlg.setMinimumDuration(300)
+        dlg.setAutoClose(False)
+        dlg.setAutoReset(False)
+        dlg.setValue(0)
+        stop = threading.Event()
+        dlg.canceled.connect(stop.set)
+        loop = QEventLoop()
+        dlg.canceled.connect(loop.quit)  # do not wait for a photo stuck on the network
+        out: dict = {}
+        started = time.monotonic()
+
+        def progress(done: int, total: int) -> None:
+            dlg.setValue(done)
+            text = f"Lese Fotos … {done} von {total}"
+            if time.monotonic() - started > 3:
+                text += "\nLiegen die Fotos auf dem NAS, dauert das etwas."
+            dlg.setLabelText(text)
+
+        def done(result) -> None:
+            out["result"] = result
+            loop.quit()
+
+        def failed(msg: str) -> None:
+            out["error"] = msg
+            loop.quit()
+
+        run_async(read_infos, paths, cancelled=stop.is_set, on_done=done, on_error=failed, on_progress=progress)
+        if "result" not in out and "error" not in out:
+            loop.exec()
+        cancelled = stop.is_set()
+        dlg.canceled.disconnect(stop.set)  # closing the dialog counts as "cancel" for Qt
+        dlg.canceled.disconnect(loop.quit)
+        dlg.close()
+        dlg.deleteLater()
+        if cancelled:
+            return None
+        if "error" in out:
+            return {}, list(paths)
+        return out["result"]
+
+    def _show_document(self, doc, path: Path | None) -> bool:
+        """Show an opened project; False if the user cancelled while its photos were read."""
+        photos = doc.all_photos() if isinstance(doc, Calendar) else list(doc.photos)
+        got = self._read_infos_shown(photos, f"„{path.stem}“ öffnen" if path is not None else "Projekt öffnen")
+        if got is None:
+            self.statusBar().showMessage("Öffnen abgebrochen.", 6000)
+            return False
+        infos, unread = got
         if isinstance(doc, Calendar):
             self.calendar, self.project = doc, doc.page
         else:
             self.calendar, self.project = None, doc
         self.project_path = path
-        self.infos = {}
-        infos, _ = read_infos([p for p in self._all_photos() if p.exists()])
-        self.infos.update(infos)
+        self.infos = dict(infos)
         for p in self.project.photos:
             if p in infos:
                 self.proxies.request(p)
@@ -2143,7 +2257,10 @@ class MainWindow(QMainWindow):
         self._refresh_all()
         # suggestion list only; cells stay as saved (unless the page needs a new layout)
         self.compute_layout(apply=self.calendar is not None and self.project.needs_relayout())
-        missing = self._doc().missing_files()
+        missing = [p for p in unread if not p.exists()]
+        n_pages = sum(1 for page in self.calendar.pages if page.cells) if self.calendar is not None else 0
+        self.statusBar().showMessage(
+            f"Geöffnet: {len(infos)} Fotos" + (f" auf {n_pages} Kalenderblättern" if n_pages else "") + ".", 8000)
         if missing:
             r = QMessageBox.question(
                 self,
@@ -2154,6 +2271,7 @@ class MainWindow(QMainWindow):
             if r == QMessageBox.StandardButton.Yes:
                 self.relink_dialog()
         QTimer.singleShot(0, self._check_folder)
+        return True
 
     def open_project_dialog(self) -> None:
         if not self._maybe_save():

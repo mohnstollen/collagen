@@ -153,10 +153,24 @@ class Calendar:
         if not self.shared:
             return
         for page in self.pages:
-            have = set(page.photos)
+            have = set(page.photos) | page.dismissed
             missing = [p for p in self.shared if p not in have]
             if missing:
                 page.add_photos(missing, infos, use=False)
+
+    def unused_photos(self) -> dict[int, list[Path]]:
+        """Per page: the photos in its pool that are not in its collage."""
+        return {i: u for i, page in enumerate(self.pages) if (u := page.unused_photos())}
+
+    def remove_unused(self, pages: list[int] | None = None) -> int:
+        """Take the unused photos out of the pools of ``pages`` (default: all).
+        Shared photos used on no page at all leave the shared pool, too."""
+        pages = list(range(len(self.pages))) if pages is None else pages
+        count = sum(len(self.pages[i].remove_unused()) for i in pages)
+        if len(pages) == len(self.pages) and self.shared:
+            used = {c.path for page in self.pages for c in page.cells}
+            self.shared = [p for p in self.shared if p in used]
+        return count
 
     def used_on(self) -> dict[Path, list[int]]:
         """For every photo used in a collage: the pages it appears on."""
@@ -258,7 +272,7 @@ class Calendar:
                   [ab(s) for s in d.get("shared_folders", [d["shared_folder"]] if d.get("shared_folder") else [])])
         # restore the implied shared photos (sorted by name until real metadata is read)
         for page in cal.pages:
-            have = set(page.photos)
+            have = set(page.photos) | page.dismissed
             missing = [p for p in cal.shared if p not in have]
             page.photos.extend(missing)
             page.excluded.update(missing)

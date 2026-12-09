@@ -481,6 +481,21 @@ def test_choose_filters_by_grade_category_and_junk(tmp_path):
     assert "a/2.jpg" in [e.rel for e in arch.choose(es, 10, show_hidden=True).entries]
 
 
+def test_choose_portrait_or_landscape(tmp_path):
+    from dataclasses import replace
+
+    root = _tree(tmp_path / "Fotos")
+    _run(root)
+    arch = open_archive(root)
+    quer = _entry("a/quer.jpg", 6.0)
+    hoch = replace(_entry("a/hoch.jpg", 6.0), width=3000, height=4000)
+    square = replace(_entry("a/quadrat.jpg", 6.0), width=3000, height=3000)
+    es = [quer, hoch, square]
+    assert [e.rel for e in arch.choose(es, 10, shape="hoch").entries] == ["a/hoch.jpg"]
+    assert [e.rel for e in arch.choose(es, 10, shape="quer").entries] == ["a/quer.jpg"]
+    assert len(arch.choose(es, 10).entries) == 3
+
+
 def test_choose_across_folders_spreads_over_days(tmp_path):
     root = _tree(tmp_path / "Fotos")
     _run(root)

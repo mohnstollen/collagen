@@ -36,7 +36,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..core import places, search
-from ..core.archive import FACE_FILTERS, MONTHS, Archive, Choice, Entry, face_kinds
+from ..core.archive import FACE_FILTERS, MONTHS, SHAPE_FILTERS, Archive, Choice, Entry, face_kinds
 
 THUMB = 220
 ROLE_REL = Qt.ItemDataRole.UserRole
@@ -267,6 +267,14 @@ class ArchiveBrowser(QDialog):
         self.show_hidden.setToolTip("Auch selbst ausgeblendete Fotos zeigen")
         self.show_hidden.toggled.connect(lambda _v: self._fill())
         bar.addWidget(self.show_hidden)
+        self.shape = QComboBox()
+        self.shape.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+        self.shape.setToolTip("Nur Hochformat- oder nur Querformat-Fotos zeigen (Taste O wechselt) – passend zu "
+                              "den Feldern der Collage. Quadratische Fotos zählen zu keinem von beiden.")
+        for key, label in SHAPE_FILTERS:
+            self.shape.addItem(label, key)
+        self.shape.currentIndexChanged.connect(lambda _i: self._fill())
+        bar.addWidget(self.shape)
         bar.addStretch(1)
         rl.addLayout(bar)
         self.summary = QLabel()
@@ -315,6 +323,7 @@ class ArchiveBrowser(QDialog):
         QShortcut(QKeySequence("F"), self, lambda: self._mark(1))
         QShortcut(QKeySequence("H"), self, lambda: self._mark(-1))
         QShortcut(QKeySequence("S"), self, lambda: self.find_similar(self.grid.selected_rels()))
+        QShortcut(QKeySequence("O"), self, lambda: self.shape.setCurrentIndex((self.shape.currentIndex() + 1) % self.shape.count()))
         self._show_grade(self.grade.value())
         self.reload()
 
@@ -542,7 +551,8 @@ class ArchiveBrowser(QDialog):
             show_hidden=self.show_hidden.isChecked(), across=not key.startswith("f:"),
             relevance=relevance,
             min_relevance=search.cutoff(relevance or {}, self.strict.currentData(), exclude=set(self._examples)),
-            only=self._place[1] if self._place else None)
+            only=self._place[1] if self._place else None,
+            shape=self.shape.currentData() or "")
         self._choice = ch
         self._entries = ch.entries
         for e in ch.entries:

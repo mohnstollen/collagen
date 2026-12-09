@@ -27,12 +27,15 @@ class Worker(QRunnable):
     def run(self) -> None:
         signals = self.signals
         try:
-            result = self.fn(*self.args, **self.kwargs)
-        except Exception as exc:  # noqa: BLE001 - reported to the user
-            traceback.print_exc()
-            signals.failed.emit(f"{type(exc).__name__}: {exc}")
-        else:
-            signals.finished.emit(result)
+            try:
+                result = self.fn(*self.args, **self.kwargs)
+            except Exception as exc:  # noqa: BLE001 - reported to the user
+                traceback.print_exc()
+                signals.failed.emit(f"{type(exc).__name__}: {exc}")
+            else:
+                signals.finished.emit(result)
+        except RuntimeError:  # the program is ending: nobody waits for the result any more
+            pass
 
 
 def run_async(fn, *args, on_done=None, on_error=None, on_progress=None, **kwargs) -> None:

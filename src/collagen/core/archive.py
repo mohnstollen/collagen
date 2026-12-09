@@ -706,6 +706,18 @@ class Choice:
     faces: dict = field(default_factory=dict)  # face filter key -> count (in the folders)
 
 
+SHAPE_FILTERS = (("", "Alle Formate"), ("hoch", "Nur Hochformat"), ("quer", "Nur Querformat"))
+
+
+def _has_shape(e: Entry, shape: str) -> bool:
+    """Portrait or landscape, as the photo is shown (EXIF rotation applied)."""
+    if shape == "hoch":
+        return e.height > e.width
+    if shape == "quer":
+        return e.width > e.height
+    return True
+
+
 class Archive:
     """Read access to an archive from the laptop (local copy of the snapshot).
 
@@ -947,6 +959,7 @@ class Archive:
         relevance: dict[str, float] | None = None,
         min_relevance: float = 0.0,
         only: set[str] | None = None,
+        shape: str = "",
     ) -> Choice:
         """Filter ``entries`` (of one or several folders) and pick the ``n`` to show.
 
@@ -963,6 +976,8 @@ class Archive:
           relevant first. Screenshots & co. are not left out then: the search
           says what is wanted.
         - ``only``: only these photos (e.g. those taken at a place)
+        - ``shape``: a key of :data:`SHAPE_FILTERS` (only portrait or landscape photos;
+          square ones count as neither)
         """
         fav = self.favourites()
         tags: dict[str, int] = {}
@@ -991,6 +1006,8 @@ class Archive:
             if tag and e.tag != tag:
                 continue
             if faces and faces not in (kinds_of[e.rel] or ()):
+                continue
+            if shape and not _has_shape(e, shape):
                 continue
             if mark <= 0:
                 if not show_junk and relevance is None and (e.junk or 0.0) >= 0.5:

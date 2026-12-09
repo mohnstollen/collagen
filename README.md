@@ -115,6 +115,7 @@ Mehrere gemeinsame Ordner ergänzen sich.
 | Foto ersetzen | mit **Strg** aus dem Fotopool auf ein Foto der Collage ziehen |
 | Foto aus der Collage nehmen | **×** auf dem Foto, Taste Entf, oder mit Strg zurück in den Fotopool ziehen |
 | In die Collage / heraus | Doppelklick im Fotopool |
+| Fotopool aufräumen | **Bearbeiten → Unbenutzte Fotos aus dem Pool entfernen …** oder Rechtsklick in den Fotopool: alle Fotos, die nicht in der Collage sind, verschwinden aus dem Pool (im Kalender: nur diese Seite oder alle Seiten). Die Dateien bleiben, wo sie sind; ein beobachteter Ordner holt sie nicht zurück, neue Fotos kommen weiter dazu. Strg+Z macht es rückgängig |
 | Hauptbild (größtes Feld) | Rechtsklick → „Als Hauptbild markieren“ oder Taste `H` |
 | Feld sperren (bleibt beim Neu-Anordnen stehen) | Rechtsklick → „Feld sperren“ oder Taste `L`; 🔒 im Feld. *Bearbeiten → Alle Sperren aufheben* |
 | Polaroid beschriften | Doppelklick auf den weißen Rand unten (oder Rechtsklick → „Beschriftung …“) |
@@ -124,7 +125,8 @@ Mehrere gemeinsame Ordner ergänzen sich.
 | Exportieren | Strg+E |
 | Druckprobe | **Datei → Druckprobe** (Strg+P): PDF mit einem A4-Ausschnitt in Originalgröße um das gewählte Foto, mit 50-mm-Messbalken. Mit „Tatsächlicher Größe“ drucken |
 | Hell / Dunkel | **Ansicht → Design**: wie das System, Hell oder Dunkel |
-| Projekt speichern | Strg+S (Datei `*.collagen`); ungespeicherte Änderungen werden jede Minute gesichert und nach einem Absturz beim nächsten Start angeboten |
+| Projekt speichern | Strg+S (Datei `*.collagen`); ungespeicherte Änderungen werden jede Minute gesichert und nach einem Absturz beim nächsten Start angeboten. Die Datei enthält nur Verweise auf die Fotos, keine Kopien |
+| Projekt öffnen | Strg+Umschalt+O; ein Fortschrittsfenster zeigt, wie viele Fotos schon gelesen sind („Abbrechen“ lässt das bisherige Projekt offen) |
 
 ### Layout-Arten
 
@@ -229,8 +231,9 @@ die Fotos selbst werden nie verändert. Einrichtung: [nas/ANLEITUNG.md](nas/ANLE
   Sprachmodell; ein Suchtext dazu („Trabant“) verbessert die Treffer, mehrere Beispielfotos auch.
   ✕ neben „Ähnlich wie …“ beendet die Suche
 - **Filter:** „Beste zeigen“ (Anzahl), **KI-Note ab** (1–10, über alle Ordner vergleichbar),
-  Kategorie, **Gesichter** (mit, ohne, Porträt, Gruppe ab 3), Screenshots & Co. und
-  Ausgeblendete; darüber steht, wie viele Fotos passen
+  Kategorie, **Gesichter** (mit, ohne, Porträt, Gruppe ab 3), Screenshots & Co.,
+  Ausgeblendete und **Format** (alle, nur Hochformat, nur Querformat – Taste `O` schaltet um);
+  darüber steht, wie viele Fotos passen
 - Unter jedem Foto stehen KI-Note und Kategorie (⚠ bei Screenshot, Display …); Ordner, die noch
   nicht mit KI bewertet sind, erscheinen grau
 - **★ Favorit** (F) steht immer vorne, **Ausblenden** (H) wird nicht mehr vorgeschlagen –

@@ -20,6 +20,7 @@ class PhotoPool(QListWidget):
     toggleUsed = Signal(list)  # paths
     toggleFocus = Signal(object)
     removeRequested = Signal(list)
+    removeUnusedRequested = Signal()
     filesDropped = Signal(list)
     removeFromCollage = Signal(int)  # cell index dragged back from the canvas
 
@@ -208,16 +209,21 @@ class PhotoPool(QListWidget):
 
     def contextMenuEvent(self, event) -> None:
         item = self.itemAt(event.pos())
-        if item is None:
-            return
-        paths = self.selected_paths() or [item.data(ROLE_PATH)]
         menu = QMenu(self)
-        a_used = menu.addAction("In Collage verwenden / nicht verwenden")
-        a_focus = menu.addAction("Als Hauptbild markieren (an/aus)")
-        menu.addSeparator()
-        a_remove = menu.addAction("Aus dem Projekt entfernen")
+        a_used = a_focus = a_remove = None
+        if item is not None:
+            paths = self.selected_paths() or [item.data(ROLE_PATH)]
+            a_used = menu.addAction("In Collage verwenden / nicht verwenden")
+            a_focus = menu.addAction("Als Hauptbild markieren (an/aus)")
+            menu.addSeparator()
+            a_remove = menu.addAction("Aus dem Projekt entfernen")
+        a_unused = menu.addAction("Unbenutzte Fotos aus dem Pool entfernen …")
         chosen = menu.exec(event.globalPos())
-        if chosen == a_used:
+        if chosen is None:
+            return
+        if chosen == a_unused:
+            self.removeUnusedRequested.emit()
+        elif chosen == a_used:
             self.toggleUsed.emit(paths)
         elif chosen == a_focus:
             self.toggleFocus.emit(item.data(ROLE_PATH))

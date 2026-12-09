@@ -31,6 +31,7 @@ class Project:
     style: Style = field(default_factory=Style)
     photos: list[Path] = field(default_factory=list)  # pool, in display order
     excluded: set[Path] = field(default_factory=set)  # in the pool but not in the collage
+    dismissed: set[Path] = field(default_factory=set)  # taken out of the pool: a watched folder must not bring them back
     focus: set[Path] = field(default_factory=set)  # main photos ("Hauptbild")
     cells: list[ProjectCell] = field(default_factory=list)
     crops: dict[Path, Crop] = field(default_factory=dict)
@@ -83,6 +84,7 @@ class Project:
         known = set(self.photos)
         added = [Path(p) for p in paths if Path(p) not in known]
         self.photos.extend(added)
+        self.dismissed -= set(added)  # added again on purpose
         if not use:
             self.excluded.update(added)
         self.resort(infos, scores)
@@ -99,6 +101,19 @@ class Project:
             self.captions.pop(p, None)
             self.adjusts.pop(p, None)
         self.cells = [c for c in self.cells if c.path not in gone]
+
+    def unused_photos(self) -> list[Path]:
+        """Photos in the pool that are not in the collage."""
+        used = {c.path for c in self.cells}
+        return [p for p in self.photos if p in self.excluded and p not in used]
+
+    def remove_unused(self) -> list[Path]:
+        """Take every photo out of the pool that is not in the collage; the
+        files stay where they are and a watched folder does not add them again."""
+        gone = self.unused_photos()
+        self.remove_photos(gone)
+        self.dismissed.update(gone)
+        return gone
 
     def resort(self, infos: dict[Path, PhotoInfo], scores: dict[Path, float] | None = None) -> None:
         """Sort the pool by the chosen order; ``"quality"`` needs ``scores``."""
@@ -300,6 +315,7 @@ class Project:
         m = lambda p: mapping.get(p, p)  # noqa: E731
         self.photos = [m(p) for p in self.photos]
         self.excluded = {m(p) for p in self.excluded}
+        self.dismissed = {m(p) for p in self.dismissed}
         self.focus = {m(p) for p in self.focus}
         self.locked = {m(p) for p in self.locked}
         self.crops = {m(p): c for p, c in self.crops.items()}
@@ -324,6 +340,7 @@ class Project:
             "style": self.style.to_dict(),
             "photos": [rel(p) for p in self.photos],
             "excluded": sorted(rel(p) for p in self.excluded),
+            "dismissed": sorted(rel(p) for p in self.dismissed),
             "focus": sorted(rel(p) for p in self.focus),
             "locked": sorted(rel(p) for p in self.locked),
             "cells": [{"rect": c.rect.to_list(), "photo": rel(c.path), "angle": round(c.angle, 3)} for c in self.cells],
@@ -366,6 +383,7 @@ class Project:
             style=Style.from_dict(d.get("style", {})),
             photos=[ab(s) for s in d.get("photos", [])],
             excluded={ab(s) for s in d.get("excluded", [])},
+            dismissed={ab(s) for s in d.get("dismissed", [])},
             focus={ab(s) for s in d.get("focus", [])},
             locked={ab(s) for s in d.get("locked", [])},
             cells=[
@@ -413,12 +431,20 @@ class Project:
         return cls.from_dict(data, base=path.parent.resolve())
 
 
-def read_infos(paths: list[Path]) -> tuple[dict[Path, PhotoInfo], list[Path]]:
-    """Read metadata; returns infos and the paths that could not be read."""
+def read_infos(paths: list[Path], progress=None, cancelled=None) -> tuple[dict[Path, PhotoInfo], list[Path]]:
+    """Read metadata; returns infos and the paths that could not be read.
+
+    ``progress(done, total)`` is called after every photo; when ``cancelled()``
+    turns true, reading stops (the rest counts as not read)."""
     from .archive import lookup
 
     infos, failed = {}, []
-    for p in paths:
+    for i, p in enumerate(paths):
+        if cancelled is not None and cancelled():
+            failed.extend(paths[i:])
+            break
+        if progress is not None:
+            progress(i, len(paths))
         try:
             st = p.stat()
             hit = lookup(p, st)  # analysed on the NAS: no need to open the file over the network
