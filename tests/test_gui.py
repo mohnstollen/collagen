@@ -240,6 +240,14 @@ def test_remove_unused_photos_from_pool(app, win, photo_dir, tmp_path, monkeypat
     path = tmp_path / "p.collagen"
     w.project.save(path)
     assert len(Project.load(path).dismissed) == 3
+    # the same folder opened again: the removed photos come back, unused
+    w.add_folder(photo_dir)
+    assert len(w.project.photos) == 6 and len(w.project.active_photos()) == 2 and not w.project.dismissed
+    assert "3 Fotos aus" in w.statusBar().currentMessage()
+    w.add_folder(photo_dir)
+    assert "schon im Fotopool" in w.statusBar().currentMessage()
+    w.undo.undo()
+    assert len(w.project.photos) == 3
     # added again on purpose: back in the pool
     w._import([photo_dir / "a_quer.jpg"], use=False)
     assert photo_dir / "a_quer.jpg" in w.project.photos and photo_dir / "a_quer.jpg" not in w.project.dismissed
@@ -247,6 +255,50 @@ def test_remove_unused_photos_from_pool(app, win, photo_dir, tmp_path, monkeypat
     w.undo.undo()
     w.undo.undo()
     assert len(w.project.photos) == 5
+
+
+def test_pool_thumb_size_and_large_view(app, win, photo_dir):
+    from PySide6.QtCore import QPoint, QPointF
+    from PySide6.QtGui import QWheelEvent
+    from PySide6.QtWidgets import QPushButton
+
+    from collagen.gui.viewer import PhotoViewer
+
+    w = win
+    open_and_fill(app, w, photo_dir)
+    # size: slider (remembered) and Ctrl+wheel
+    w.thumb_size.setValue(260)
+    wait(app, lambda: w.pool.thumb == 260)
+    assert w.pool.iconSize().width() == 260 and w.settings.value("poolThumb") in (260, "260")
+    ev = QWheelEvent(QPointF(10, 10), QPointF(10, 10), QPoint(0, 0), QPoint(0, 120), Qt.MouseButton.NoButton,
+                     Qt.KeyboardModifier.ControlModifier, Qt.ScrollPhase.NoScrollPhase, False)
+    w.pool.wheelEvent(ev)
+    assert w.pool.thumb == 280 and w.thumb_size.value() == 280
+    # large view: space on a pool photo, arrows browse, Enter takes it out / in
+    wait(app, lambda: w.proxies.pending() == 0)
+    first = w.pool.item(0).data(Qt.ItemDataRole.UserRole + 1)
+    w.pool.setCurrentRow(0)
+    w.pool.setFocus()
+    QTest.keyClick(w.pool, Qt.Key.Key_Space)
+    v = w._viewer
+    assert isinstance(v, PhotoViewer) and v.isVisible() and v.key == first
+    assert v.picture.pixmap() is not None and not v.picture.pixmap().isNull()
+    assert "in der Collage" in v.info.text() and "1 / 5" == v.counter.text()
+    QTest.keyClick(v, Qt.Key.Key_Right)
+    second = v.key
+    assert second != first and v.counter.text() == "2 / 5"
+    QTest.keyClick(v, Qt.Key.Key_Return)  # take it out of the collage
+    wait(app, layout_ready(w))
+    assert second not in w.project.active_photos() and "nicht in der Collage" in v.info.text()
+    # with a photo of the collage selected: put this one in its place
+    w.canvas.select(0)
+    old = w.project.cells[0].path
+    v.refresh()
+    assert any("einsetzen" in b.text() for b in v.findChildren(QPushButton))
+    QTest.keyClick(v, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier)
+    assert w.project.cells[0].path == second and old not in w.project.active_photos()
+    QTest.keyClick(v, Qt.Key.Key_Space)
+    assert not v.isVisible()
 
 
 def test_calendar_remove_unused_this_page_or_all(app, win, calendar_dir, photo_dir, monkeypatch):
@@ -1027,6 +1079,27 @@ def test_archive_browser_best_photos_into_pool(app, win, tmp_path, monkeypatch):
     assert jan.isHidden()
     b.filter.setText("")
 
+    # large view: space, the NAS preview (1600 px), Enter into the pool
+    from collagen.gui.viewer import PhotoViewer
+
+    b.grid.setCurrentRow(0)
+    b.grid.item(0).setSelected(True)
+    b.show_preview()
+    v = b._viewer
+    assert isinstance(v, PhotoViewer) and v.key == b._entries[0].rel
+    wait(app, lambda: v.key in b._big)
+    assert max(b._big[v.key].width(), b._big[v.key].height()) > 220
+    assert "KI-Note" in v.info.text() or "Bewertung" in v.info.text()
+    QTest.keyClick(v, Qt.Key.Key_Right)
+    assert v.index == 1
+    added = []
+    b.addRequested.connect(added.append)
+    QTest.keyClick(v, Qt.Key.Key_Return)
+    assert added == [[root / b._entries[1].rel]]
+    b.addRequested.disconnect(added.append)
+    v.close()
+    b.grid.clearSelection()
+
     # favourite: always first
     last_rel = b._entries[-1].rel
     b.grid.item(2).setSelected(True)
@@ -1034,6 +1107,7 @@ def test_archive_browser_best_photos_into_pool(app, win, tmp_path, monkeypatch):
     assert b._entries[0].rel == last_rel and b.grid.item(0).text().startswith("★")
 
     # into the pool of a fresh project
+    w.undo.setClean()  # the large view put a photo into the pool
     w.new_project()
     w.undo.setClean()
     b.grid.clearSelection()

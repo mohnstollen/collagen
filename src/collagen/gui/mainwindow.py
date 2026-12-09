@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import json
 import os
 import threading
@@ -44,6 +45,7 @@ from PySide6.QtWidgets import (
     QProgressDialog,
     QPushButton,
     QScrollArea,
+    QSlider,
     QSpinBox,
     QVBoxLayout,
     QWidget,
@@ -76,7 +78,7 @@ from ..core.render import Crop, export, proof_region, proof_sheet
 from ..core.selection import MANY_PHOTOS, auto_select, similar_photos, suggested_count
 from .calendarui import NewCalendarDialog, OverviewDialog, PageBar
 from .canvas import STATUS_COLORS, STATUS_LABELS, CanvasView
-from .pool import PhotoPool
+from .pool import THUMB, THUMB_MAX, THUMB_MIN, PhotoPool
 from .profiledialog import ProfileDialog
 from .selectdialog import AutoSelectDialog, confirm_many
 from .adjustui import AdjustPanel, PhotoAdjustDialog
@@ -253,7 +255,20 @@ class MainWindow(QMainWindow):
         orow.addWidget(self.order_combo, 1)
         pl.addWidget(self.pool_label)
         pl.addLayout(orow)
-        pl.addWidget(self.collapse_series)
+        srow = QHBoxLayout()
+        srow.addWidget(self.collapse_series)
+        srow.addStretch(1)
+        srow.addWidget(QLabel("Größe:"))
+        self.thumb_size = QSlider(Qt.Orientation.Horizontal)
+        self.thumb_size.setRange(THUMB_MIN, THUMB_MAX)
+        self.thumb_size.setSingleStep(20)
+        self.thumb_size.setPageStep(40)
+        self.thumb_size.setMaximumWidth(110)
+        self.thumb_size.setToolTip("Größe der Vorschaubilder im Fotopool (auch Strg+Mausrad im Pool). "
+                                   "Für große Bilder die Pool-Leiste breiter ziehen. Ganz groß: Foto anklicken "
+                                   "und Leertaste.")
+        srow.addWidget(self.thumb_size)
+        pl.addLayout(srow)
         pl.addWidget(self.pool, 1)
         brow = QHBoxLayout()
         self.add_all_btn = QPushButton("Alle in die Collage")
@@ -267,7 +282,7 @@ class MainWindow(QMainWindow):
         pl.addLayout(brow)
         self.pool_hint = QLabel(
             "Fotos auf die Collage ziehen: hinzufügen · mit Strg auf ein Foto: ersetzen · "
-            "Doppelklick: in die Collage / heraus"
+            "Doppelklick: in die Collage / heraus · Leertaste: groß anzeigen"
         )
         self.pool_hint.setWordWrap(True)
         pl.addWidget(self.pool_hint)
@@ -632,6 +647,14 @@ class MainWindow(QMainWindow):
         self.keep_order.toggled.connect(self._on_keep_order)
         self.order_combo.activated.connect(self._on_order)
         self.collapse_series.toggled.connect(self.pool.set_collapse)
+        size = int(self.settings.value("poolThumb", THUMB) or THUMB)
+        self.thumb_size.setValue(size)
+        self.pool.set_thumb_size(size)
+        self._thumb_timer = QTimer(self, singleShot=True, interval=120)  # re-render once the slider rests
+        self._thumb_timer.timeout.connect(lambda: self._set_pool_thumb(self.thumb_size.value()))
+        self.thumb_size.valueChanged.connect(lambda _v: self._thumb_timer.start())
+        self.pool.thumbSizeChanged.connect(self._set_pool_thumb)
+        self.pool.previewRequested.connect(self.show_preview)
         self.shuffle_btn.clicked.connect(self.reroll)
         self.free_btn.toggled.connect(lambda v: self.set_freeform(v) if v != self.canvas.freeform else None)
         self.sugg_list.itemClicked.connect(self._on_suggestion)
@@ -1202,10 +1225,36 @@ class MainWindow(QMainWindow):
     def add_folder(self, folder: Path) -> None:
         """Put the photos of another folder into the pool; the collage stays as it is."""
         if folder in self.project.folders():
-            self.statusBar().showMessage(f"„{folder.name}“ ist schon im Fotopool.", 6000)
+            self._bring_back(folder)
             return
         self.settings.setValue("lastDir", str(folder))
         self._import([folder], as_folder=folder)
+
+    def _bring_back(self, folder: Path) -> None:
+        """The folder is already in the pool: bring back its photos that were taken
+        out of the pool (e.g. with "Unbenutzte Fotos entfernen"), unused."""
+        known = set(self.project.photos)
+        back = [p for p in scan_folder(folder) if p not in known and p not in self._ignored_files]
+        if not back:
+            self.statusBar().showMessage(f"Alle Fotos aus „{folder.name}“ sind schon im Fotopool.", 6000)
+            return
+        got = self._read_infos_shown([p for p in back if p not in self.infos], f"„{folder.name}“")
+        if got is None:
+            return
+        self.infos.update(got[0])
+        back = [p for p in back if p in self.infos]
+
+        def fn():
+            self.project.add_photos(back, self.infos, self._scores(), use=False)
+
+        self.change("Fotos zurückholen", fn)
+        for p in back:
+            self.proxies.request(p)
+        self.analyze(back)
+        self._refresh_pool()
+        self.statusBar().showMessage(
+            f"{len(back)} Foto{'s' if len(back) != 1 else ''} aus „{folder.name}“ wieder im Fotopool "
+            "(noch nicht in der Collage).", 10000)
 
     def add_folder_dialog(self) -> None:
         folder = QFileDialog.getExistingDirectory(self, "Weiteren Ordner hinzufügen", self._last_dir())
@@ -1301,6 +1350,8 @@ class MainWindow(QMainWindow):
         def fn():  # in addition to earlier shared folders; nothing on the pages changes
             if folder not in cal.shared_folders:
                 cal.shared_folders.append(folder)
+            for page in cal.pages:  # added again on purpose: also the photos taken out before
+                page.dismissed -= set(good)
             cal.add_shared(good, self.infos)
             self.project.resort(self.infos, self._scores())
 
@@ -1527,6 +1578,79 @@ class MainWindow(QMainWindow):
 
         self.change("Hauptbild", fn, relayout=True)
 
+    def _set_pool_thumb(self, size: int) -> None:
+        self.pool.set_thumb_size(size)
+        self.settings.setValue("poolThumb", self.pool.thumb)
+        if self.thumb_size.value() != self.pool.thumb:
+            self.thumb_size.blockSignals(True)
+            self.thumb_size.setValue(self.pool.thumb)
+            self.thumb_size.blockSignals(False)
+
+    def show_preview(self, path: Path | None = None) -> None:
+        """Fotopool → Leertaste: the photo large, arrow keys browse the pool."""
+        from .viewer import Action, PhotoViewer
+
+        keys = self.pool.visible_paths()
+        if path is None:
+            current = self.pool.currentItem()
+            path = current.data(Qt.ItemDataRole.UserRole + 1) if current is not None else None
+        if path not in keys:
+            return
+
+        def load(p):
+            img = self.proxies.get(p)
+            if img is None:
+                self.proxies.request(p)
+            return img
+
+        def describe(p):
+            used = p in self.project.active_photos()
+            lines = ["<b>in der Collage</b>" if used else "nicht in der Collage"]
+            info = self.infos.get(p)
+            if info is not None:
+                if info.taken:
+                    lines.append(f"{info.taken:%d.%m.%Y %H:%M}")
+                lines.append(f"{info.width} × {info.height} px")
+            q = self.ratings.get(p)
+            if q is not None:
+                lines.append(f"Qualität {q.score:.0f}/100")
+                if q.group is not None:
+                    lines.append(f"Serie {q.group}" + (" (bestes Foto)" if q.best_in_group else ""))
+                lines += [h for h in q.hints if not h.startswith("Serie")]
+            elsewhere = self.pool._elsewhere.get(p)
+            if elsewhere:
+                lines.append(f"auch auf: {elsewhere}")
+            return p.name, f"<b>{html.escape(p.name)}</b> · " + " · ".join(lines)
+
+        def actions(p):
+            used = p in self.project.active_photos()
+            out = [Action("Aus der Collage nehmen" if used else "In die Collage", "Return",
+                          lambda: self._toggle_used([p]))]
+            cell = self.canvas.selected
+            if not used and 0 <= cell < len(self.project.cells):
+                old = self.project.cells[cell].path
+                out.append(Action(f"Statt „{old.name}“ einsetzen", "Ctrl+Return",
+                                  lambda: self._on_photos_dropped([p], cell, True)))
+            return out
+
+        old = getattr(self, "_viewer", None)
+        if old is not None:
+            old.close()
+        viewer = PhotoViewer(self, keys, keys.index(path), load, describe, actions)
+        self.proxies.ready.connect(viewer.image_ready)
+
+        def gone(_r=0) -> None:
+            try:
+                self.proxies.ready.disconnect(viewer.image_ready)
+            except (RuntimeError, TypeError):
+                pass
+
+        viewer.finished.connect(gone)
+        viewer.destroyed.connect(lambda: setattr(self, "_viewer", None))
+        viewer.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self._viewer = viewer
+        viewer.show()
+
     def _remove_photos(self, paths: list[Path]) -> None:
         cal = self.calendar
         shared = [p for p in paths if cal is not None and p in cal.shared]
@@ -1549,7 +1673,7 @@ class MainWindow(QMainWindow):
         pages: list[int] | None = None
         note = ("Die Fotos selbst bleiben, wo sie sind – nur der Fotopool wird kleiner, und das Projekt "
                 "öffnet schneller. Ein beobachteter Ordner holt sie nicht zurück, neu hinzukommende Fotos "
-                "erscheinen aber weiterhin. Rückgängig mit Strg+Z.")
+                "erscheinen aber weiterhin. Zurück holt sie Strg+Z – oder später den Ordner noch einmal öffnen.")
         if cal is None:
             if not here:
                 self.statusBar().showMessage("Alle Fotos im Fotopool sind in der Collage.", 6000)

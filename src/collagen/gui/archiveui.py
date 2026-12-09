@@ -5,6 +5,7 @@ collage."""
 
 from __future__ import annotations
 
+import html
 import threading
 from pathlib import Path
 
@@ -56,16 +57,16 @@ class _Download(QObject):
 
 
 class _ThumbJob(QRunnable):
-    def __init__(self, signals: _Loaded, rel: str, path: Path):
+    def __init__(self, signals: _Loaded, rel: str, path: Path, edge: int = THUMB):
         super().__init__()
-        self.signals, self.rel, self.path = signals, rel, path
+        self.signals, self.rel, self.path, self.edge = signals, rel, path, edge
 
     def run(self) -> None:
         reader = QImageReader(str(self.path))
         reader.setAutoTransform(True)
         size = reader.size()
-        if size.isValid() and max(size.width(), size.height()) > THUMB:
-            size.scale(THUMB, THUMB, Qt.AspectRatioMode.KeepAspectRatio)
+        if size.isValid() and max(size.width(), size.height()) > self.edge:
+            size.scale(self.edge, self.edge, Qt.AspectRatioMode.KeepAspectRatio)
             reader.setScaledSize(size)
         img = reader.read()
         try:
@@ -132,6 +133,11 @@ class ArchiveBrowser(QDialog):
         self._pool.setMaxThreadCount(4)  # reading over the network: a few at a time
         self._loaded = _Loaded(self)
         self._loaded.done.connect(self._on_thumb)
+        self._big_loaded = _Loaded(self)  # previews for the large view
+        self._big_loaded.done.connect(self._on_big)
+        self._big: dict[str, QImage] = {}
+        self._big_pending: set[str] = set()
+        self._viewer = None
         self._placeholder = QPixmap(THUMB, THUMB * 2 // 3)
         self._placeholder.fill(Qt.GlobalColor.lightGray)
 
@@ -292,6 +298,10 @@ class ArchiveBrowser(QDialog):
         hint.setStyleSheet("color: palette(placeholder-text)")
         rl.addWidget(hint)
         btns = QHBoxLayout()
+        self.big_btn = QPushButton("Groß anzeigen")
+        self.big_btn.setToolTip("Das Foto groß zeigen, um Details zu sehen (Leertaste); Pfeiltasten blättern, "
+                                "Enter legt es in den Fotopool")
+        self.big_btn.clicked.connect(lambda: self.show_preview())
         self.similar_btn = QPushButton("Ähnliche suchen")
         self.similar_btn.setToolTip("Fotos suchen, auf denen etwas Ähnliches zu sehen ist wie auf den ausgewählten "
                                     "(Taste S) – im gewählten Ordner, Monat oder Jahr; links ein anderes Jahr "
@@ -310,7 +320,7 @@ class ArchiveBrowser(QDialog):
         self.add_all_btn.clicked.connect(lambda: self._add([e.rel for e in self._entries]))
         self.open_btn = QPushButton("Ganzen Ordner öffnen")
         self.open_btn.clicked.connect(self._open_folder)
-        for b in (self.similar_btn, self.fav_btn, self.hide_btn):
+        for b in (self.big_btn, self.similar_btn, self.fav_btn, self.hide_btn):
             btns.addWidget(b)
         btns.addStretch(1)
         for b in (self.open_btn, self.add_all_btn, self.add_btn):
@@ -320,6 +330,7 @@ class ArchiveBrowser(QDialog):
         split.setStretchFactor(1, 1)
         split.setSizes([330, 910])
         lay.addWidget(split, 1)
+        QShortcut(QKeySequence("Space"), self, lambda: self.show_preview())
         QShortcut(QKeySequence("F"), self, lambda: self._mark(1))
         QShortcut(QKeySequence("H"), self, lambda: self._mark(-1))
         QShortcut(QKeySequence("S"), self, lambda: self.find_similar(self.grid.selected_rels()))
@@ -629,6 +640,11 @@ class ArchiveBrowser(QDialog):
             if e.tag:
                 second.append(e.tag)
         item.setText(f"{prefix}{name}" + ("\n" + " · ".join(second) if second else ""))
+        item.setToolTip("\n".join(self._about(e)))
+
+    def _about(self, e: Entry) -> list[str]:
+        """What the tooltip and the large view say about a photo."""
+        mark = self.archive.favourites().get(e.rel, 0)
         tip = [e.rel, f"Bewertung {e.score:.0f}/100 (im Ordner)" if e.score is not None else ""]
         if e.aesthetic is not None:
             tip.append(f"KI-Note {e.aesthetic:.1f}/10".replace(".", ",") + (f" · {e.tag}" if e.tag else ""))
@@ -655,7 +671,7 @@ class ArchiveBrowser(QDialog):
             tip.append("★ Favorit")
         elif mark < 0:
             tip.append("ausgeblendet")
-        item.setToolTip("\n".join(t for t in tip if t))
+        return [t for t in tip if t]
 
     def _request(self, e: Entry) -> None:
         if e.rel in self._pending:
@@ -840,6 +856,7 @@ class ArchiveBrowser(QDialog):
     # ------------------------------------------------------------------ actions
     def _update_buttons(self) -> None:
         sel = bool(self.grid.selectedItems())
+        self.big_btn.setEnabled(sel or self.grid.currentItem() is not None)
         self.similar_btn.setEnabled(sel)
         self.fav_btn.setEnabled(sel)
         self.hide_btn.setEnabled(sel)
@@ -868,6 +885,71 @@ class ArchiveBrowser(QDialog):
         for rel, item in self._items.items():
             item.setSelected(rel in keep)
 
+    # ------------------------------------------------------------------ large view
+    def show_preview(self, rel: str | None = None) -> None:
+        """Leertaste: the photo large (the NAS preview, 1600 px); arrow keys browse."""
+        from .viewer import Action, PhotoViewer
+
+        keys = [e.rel for e in self._entries]
+        if rel is None:
+            item = self.grid.currentItem()
+            if item is None or not item.isSelected():
+                sel = self.grid.selectedItems()
+                item = sel[0] if sel else item
+            rel = item.data(ROLE_REL) if item is not None else None
+        if rel not in keys:
+            return
+        entries = {e.rel: e for e in self._entries}
+
+        def load(r):
+            i = keys.index(r)
+            for k in keys[i:i + 2]:  # this one and the next (browsing goes on)
+                self._request_big(entries[k])
+            return self._big.get(r) or self._thumbs.get(r)
+
+        def describe(r):
+            e = entries[r]
+            lines = self._about(e)
+            name = r.rsplit("/", 1)[-1]
+            return name, f"<b>{html.escape(name)}</b> · " + " · ".join(html.escape(t) for t in lines[1:])
+
+        def actions(r):
+            fav = self.archive.favourites().get(r, 0) > 0
+            return [Action("In den Fotopool", "Return", lambda: self._add([r])),
+                    Action("Kein Favorit mehr" if fav else "★ Favorit", "F", lambda: self._favourite(r, not fav))]
+
+        if self._viewer is not None:
+            self._viewer.close()
+        viewer = PhotoViewer(self, keys, keys.index(rel), load, describe, actions)
+        viewer.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        viewer.destroyed.connect(lambda: setattr(self, "_viewer", None))
+        self._viewer = viewer
+        viewer.show()
+
+    def _favourite(self, rel: str, on: bool) -> None:
+        self.archive.set_favourite(rel, 1 if on else 0)
+        item = self._items.get(rel)
+        e = next((x for x in self._entries if x.rel == rel), None)
+        if item is not None and e is not None:
+            self._decorate(item, e)
+
+    def _request_big(self, e: Entry) -> None:
+        if e.rel in self._big or e.rel in self._big_pending:
+            return
+        src = self.archive.preview_path(e) or self.archive.path_of(e.rel)
+        self._big_pending.add(e.rel)
+        self._pool.start(_ThumbJob(self._big_loaded, e.rel, src, edge=1600))
+
+    def _on_big(self, rel: str, img: QImage) -> None:
+        self._big_pending.discard(rel)
+        if img.isNull():
+            return
+        self._big[rel] = img
+        while len(self._big) > 8:  # 1600-px pictures: keep only the last few
+            self._big.pop(next(iter(self._big)))
+        if self._viewer is not None:
+            self._viewer.image_ready(rel)
+
     def _add(self, rels: list[str]) -> None:
         if rels:
             self.addRequested.emit([self.archive.path_of(r) for r in rels])
@@ -878,6 +960,8 @@ class ArchiveBrowser(QDialog):
             self.openFolderRequested.emit(self.archive.root / folder)
 
     def closeEvent(self, event) -> None:
+        if self._viewer is not None:
+            self._viewer.close()
         self._pool.clear()
         self._pool.waitForDone(2000)
         super().closeEvent(event)

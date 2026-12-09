@@ -11,7 +11,8 @@ from PySide6.QtWidgets import QAbstractItemView, QListWidget, QListWidgetItem, Q
 from .canvas import MIME_CELL, MIME_PHOTO
 from .theme import unused_overlay
 
-THUMB = 112
+THUMB = 112  # default edge of a thumbnail (px); the user can change it
+THUMB_MIN, THUMB_MAX = 80, 400
 GROUP_COLORS = [QColor(c) for c in ("#1f6feb", "#d6336c", "#2b8a3e", "#e8590c", "#7048e8", "#0c8599", "#a61e4d")]
 ROLE_PATH = Qt.ItemDataRole.UserRole + 1
 
@@ -23,11 +24,14 @@ class PhotoPool(QListWidget):
     removeUnusedRequested = Signal()
     filesDropped = Signal(list)
     removeFromCollage = Signal(int)  # cell index dragged back from the canvas
+    thumbSizeChanged = Signal(int)  # Ctrl+wheel
+    previewRequested = Signal(object)  # path: show it large (space bar)
 
     def __init__(self, proxies, parent=None):
         super().__init__(parent)
         self.proxies = proxies
         self.setViewMode(QListWidget.ViewMode.IconMode)
+        self.thumb = THUMB
         self.setIconSize(QSize(THUMB, THUMB))
         self.setGridSize(QSize(THUMB + 18, THUMB + 46))
         self.setResizeMode(QListWidget.ResizeMode.Adjust)
@@ -44,6 +48,39 @@ class PhotoPool(QListWidget):
         self._collapse = False
         proxies.ready.connect(self._on_proxy)
         self.itemDoubleClicked.connect(lambda it: self.toggleUsed.emit([it.data(ROLE_PATH)]))
+
+    def set_thumb_size(self, size: int) -> None:
+        """Edge of the thumbnails in pixels (the previews are large enough for 400)."""
+        size = max(THUMB_MIN, min(THUMB_MAX, int(size)))
+        if size == self.thumb:
+            return
+        self.thumb = size
+        self.setIconSize(QSize(size, size))
+        self.setGridSize(QSize(size + 18, size + 46))
+        for p in self._items:
+            self._update_icon(p)
+        current = self.currentItem()
+        if current is not None:
+            self.scrollToItem(current)
+
+    def wheelEvent(self, event) -> None:
+        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:  # Ctrl+wheel: thumbnail size
+            step = 20 if event.angleDelta().y() > 0 else -20
+            self.set_thumb_size(self.thumb + step)
+            self.thumbSizeChanged.emit(self.thumb)
+            event.accept()
+            return
+        super().wheelEvent(event)
+
+    def keyPressEvent(self, event) -> None:
+        if event.key() == Qt.Key.Key_Space and self.currentItem() is not None:
+            self.previewRequested.emit(self.currentItem().data(ROLE_PATH))
+            return
+        super().keyPressEvent(event)
+
+    def visible_paths(self) -> list[Path]:
+        """The photos shown, in order (series collapsed: only the best)."""
+        return [self.item(i).data(ROLE_PATH) for i in range(self.count()) if not self.item(i).isHidden()]
 
     def set_photos(self, paths: list[Path], used: set[Path], focus: set[Path]) -> None:
         self.clear()
@@ -101,49 +138,50 @@ class PhotoPool(QListWidget):
     def _update_icon(self, path: Path) -> None:
         item = self._items[path]
         used, focus = self._state.get(path, (False, False))
-        canvas = QPixmap(THUMB, THUMB)
+        T = self.thumb
+        canvas = QPixmap(T, T)
         canvas.fill(QColor(0, 0, 0, 0))
         img: QImage | None = self.proxies.get(path)
         painter = QPainter(canvas)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         if img is not None:
-            scaled = img.scaled(THUMB, THUMB, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
-            x, y = (THUMB - scaled.width()) // 2, (THUMB - scaled.height()) // 2
+            scaled = img.scaled(T, T, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+            x, y = (T - scaled.width()) // 2, (T - scaled.height()) // 2
             painter.drawImage(x, y, scaled)
             if not used:
                 painter.fillRect(x, y, scaled.width(), scaled.height(), unused_overlay())
         else:
-            painter.fillRect(8, 8, THUMB - 16, THUMB - 16, QColor("#c8c8c8"))
+            painter.fillRect(8, 8, T - 16, T - 16, QColor("#c8c8c8"))
         # badge: used = filled green tick, unused = empty circle
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setPen(QPen(QColor("white"), 2))
         painter.setBrush(QColor("#2e9d4f") if used else QColor(120, 120, 120, 200))
-        painter.drawEllipse(THUMB - 24, THUMB - 24, 18, 18)
+        painter.drawEllipse(T - 24, T - 24, 18, 18)
         if used:
-            painter.drawLine(THUMB - 20, THUMB - 15, THUMB - 16, THUMB - 11)
-            painter.drawLine(THUMB - 16, THUMB - 11, THUMB - 10, THUMB - 19)
+            painter.drawLine(T - 20, T - 15, T - 16, T - 11)
+            painter.drawLine(T - 16, T - 11, T - 10, T - 19)
         q = self._quality.get(path)
         if q is not None and q.group is not None:
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(GROUP_COLORS[(q.group - 1) % len(GROUP_COLORS)])
-            painter.drawRect(0, 6, 5, THUMB - 12)
+            painter.drawRect(0, 6, 5, T - 12)
         if q is not None and (q.blurry or q.dark or q.bright):
             from PySide6.QtCore import QPointF
             from PySide6.QtGui import QPolygonF
 
-            tri = QPolygonF([QPointF(THUMB - 15, 4), QPointF(THUMB - 3, 24), QPointF(THUMB - 27, 24)])
+            tri = QPolygonF([QPointF(T - 15, 4), QPointF(T - 3, 24), QPointF(T - 27, 24)])
             painter.setPen(QPen(QColor("white"), 1.5))
             painter.setBrush(QColor("#e08a00"))
             painter.drawPolygon(tri)
             painter.setPen(QColor("white"))
-            painter.drawText(THUMB - 27, 9, 24, 15, Qt.AlignmentFlag.AlignCenter, "!")
+            painter.drawText(T - 27, 9, 24, 15, Qt.AlignmentFlag.AlignCenter, "!")
         elsewhere = self._elsewhere.get(path)
         if elsewhere:  # small calendar badge: used on another page
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(QColor(30, 90, 170, 215))
-            painter.drawRoundedRect(4, THUMB - 22, 18, 18, 4, 4)
+            painter.drawRoundedRect(4, T - 22, 18, 18, 4, 4)
             painter.setPen(QColor("white"))
-            painter.drawText(4, THUMB - 22, 18, 18, Qt.AlignmentFlag.AlignCenter, "▦")
+            painter.drawText(4, T - 22, 18, 18, Qt.AlignmentFlag.AlignCenter, "▦")
         if focus:
             painter.setBrush(QColor(0, 0, 0, 160))
             painter.setPen(Qt.PenStyle.NoPen)
@@ -210,9 +248,10 @@ class PhotoPool(QListWidget):
     def contextMenuEvent(self, event) -> None:
         item = self.itemAt(event.pos())
         menu = QMenu(self)
-        a_used = a_focus = a_remove = None
+        a_used = a_focus = a_remove = a_big = None
         if item is not None:
             paths = self.selected_paths() or [item.data(ROLE_PATH)]
+            a_big = menu.addAction("Groß anzeigen (Leertaste)")
             a_used = menu.addAction("In Collage verwenden / nicht verwenden")
             a_focus = menu.addAction("Als Hauptbild markieren (an/aus)")
             menu.addSeparator()
@@ -223,6 +262,8 @@ class PhotoPool(QListWidget):
             return
         if chosen == a_unused:
             self.removeUnusedRequested.emit()
+        elif chosen == a_big:
+            self.previewRequested.emit(item.data(ROLE_PATH))
         elif chosen == a_used:
             self.toggleUsed.emit(paths)
         elif chosen == a_focus:

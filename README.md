@@ -115,6 +115,8 @@ Mehrere gemeinsame Ordner ergänzen sich.
 | Foto ersetzen | mit **Strg** aus dem Fotopool auf ein Foto der Collage ziehen |
 | Foto aus der Collage nehmen | **×** auf dem Foto, Taste Entf, oder mit Strg zurück in den Fotopool ziehen |
 | In die Collage / heraus | Doppelklick im Fotopool |
+| Fotos größer sehen | Regler **Größe** über dem Fotopool (oder Strg+Mausrad im Pool), dazu die Pool-Leiste breiter ziehen |
+| Großansicht | Foto im Pool anklicken, **Leertaste** (oder Rechtsklick → „Groß anzeigen“): Pfeiltasten oder Mausrad blättern, Enter = in die Collage / heraus, **Strg+Enter** = statt des in der Collage markierten Fotos einsetzen (z. B. wenn jemand die Augen zu hat), Leertaste/Esc schließt. Im Fenster „Beste Fotos“ genauso: Enter = in den Fotopool, F = Favorit |
 | Fotopool aufräumen | **Bearbeiten → Unbenutzte Fotos aus dem Pool entfernen …** oder Rechtsklick in den Fotopool: alle Fotos, die nicht in der Collage sind, verschwinden aus dem Pool (im Kalender: nur diese Seite oder alle Seiten). Die Dateien bleiben, wo sie sind; ein beobachteter Ordner holt sie nicht zurück, neue Fotos kommen weiter dazu. Strg+Z macht es rückgängig |
 | Hauptbild (größtes Feld) | Rechtsklick → „Als Hauptbild markieren“ oder Taste `H` |
 | Feld sperren (bleibt beim Neu-Anordnen stehen) | Rechtsklick → „Feld sperren“ oder Taste `L`; 🔒 im Feld. *Bearbeiten → Alle Sperren aufheben* |
@@ -225,6 +227,8 @@ die Fotos selbst werden nie verändert. Einrichtung: [nas/ANLEITUNG.md](nas/ANLE
   „Italien“ – auch zusammen mit einer Bildsuche: „Kuchen in Dresden“. Das Ortsverzeichnis
   (GeoNames) ist eingebaut, es geht nichts ins Internet. In Anführungszeichen („"Essen"“) wird
   nur im Bild gesucht, nicht nach der Stadt. Der Aufnahmeort steht auch im Tooltip jedes Fotos
+- **Groß anzeigen** (Leertaste): das Foto in der Vorschaugröße vom NAS (1600 px), Pfeiltasten
+  blättern, Enter legt es in den Fotopool, F macht es zum Favoriten
 - **Ähnliche suchen** (S): ein oder mehrere Fotos auswählen – Collagen sucht Fotos, auf denen
   Ähnliches zu sehen ist; ideal für Dinge, die das Sprachmodell nicht kennt („alle Trabis im
   Mai“: einen Trabi auswählen, dann links den Monat oder das Jahr anklicken). Braucht kein
