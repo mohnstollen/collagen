@@ -1066,3 +1066,50 @@ def test_archive_browser_find_similar(app, tmp_path, monkeypatch):
     assert not b.example_label.isVisibleTo(b) and len(b._entries) == 6
     b.close()
     arc.forget_archives()
+
+
+def test_archive_browser_search_by_place(app, tmp_path, monkeypatch):
+    """A place name in the search finds the photos taken there (GPS), no language model needed."""
+    from conftest import make_photo
+
+    from collagen.core import archive as arc
+    from collagen.core import search
+    from collagen.core.archive import ArchiveAnalyzer, open_archive
+    from collagen.gui.archiveui import ArchiveBrowser
+
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.setenv("COLLAGEN_MODELLE", str(tmp_path / "modelle"))
+    arc.forget_archives()
+    root = tmp_path / "Fotos"
+    d = root / "2026" / "26-05-01 Reise"
+    d.mkdir(parents=True)
+    spots = [(51.0519, 13.7416), (51.053, 13.80), (49.568, 10.886), None]  # Dresden ×2, Herzogenaurach, no GPS
+    for i, pos in enumerate(spots):
+        make_photo(d / f"IMG_{i}.jpg", (1600, 1200), (50 * i, 120, 200), gps=pos, date=f"2026:05:01 1{i}:00:00")
+    an = ArchiveAnalyzer(root, ["2026"], workers=2, log=lambda _m: None, ai=False)
+    an.run()
+    an.close()
+    monkeypatch.setattr(search, "get_encoder", lambda: pytest.fail("no language model for places"))
+
+    b = ArchiveBrowser(open_archive(root))
+    b.show()
+    wait(app, lambda: b.isVisible())
+    assert "3 mit Aufnahmeort" in b.state.text()
+    b.search.setText("Dresden")
+    b.search.returnPressed.emit()
+    assert {e.rel.rsplit("/", 1)[1] for e in b._entries} == {"IMG_0.jpg", "IMG_1.jpg"}
+    assert b.summary.text().startswith("Zeigt alle 2 Fotos aus Dresden.")
+    assert "1 Fotos ohne GPS-Position" in b.summary.text()
+    tips = "\n".join(b.grid.item(i).toolTip() for i in range(b.grid.count()))
+    assert "Aufgenommen in Blasewitz, Dresden" in tips
+    b.search.setText("bayern")
+    b.search.returnPressed.emit()
+    assert [e.rel.rsplit("/", 1)[1] for e in b._entries] == ["IMG_2.jpg"]
+    # in quotes: only searched in the photos (here the language model is missing)
+    monkeypatch.setattr(search, "model_ready", lambda folder=None: False)
+    monkeypatch.setattr(search, "missing_packages", lambda: [])
+    b.search.setText("„Dresden“")
+    b.search.returnPressed.emit()
+    assert b.grid.count() == 0 and "Suchmodell" in b.summary.text()
+    b.close()
+    arc.forget_archives()

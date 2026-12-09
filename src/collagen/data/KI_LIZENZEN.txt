@@ -14,6 +14,13 @@ aesthetic_vit_b_32.npz
 Das CLIP-Bildmodell selbst (351 MB) wird beim Bauen des Docker-Images geladen
 (nas/fetch_model.py, feste Version mit Prüfsumme).
 
+Ortsverzeichnis (orte.npz, für die Suche nach Aufnahmeort)
+
+  Aus GeoNames (www.geonames.org), Lizenz CC BY 4.0
+  (creativecommons.org/licenses/by/4.0/): Orte in Deutschland mit Gemeinde, Landkreis
+  und Bundesland, weltweit Orte ab 1000 Einwohnern, deutsche Namen aus den
+  Alternativnamen. Gekürzt und umgeformt mit tools/make_places.py (Stand 09.12.2026).
+
 Suche im Fotoarchiv (auf dem Laptop)
 
 Das Sprachmodell wird beim ersten Suchen geladen (core/search.py, feste Version mit

@@ -65,6 +65,8 @@ CREATE TABLE IF NOT EXISTS folders (
     folder TEXT PRIMARY KEY, photos INT, first TEXT, last TEXT, dirty INT);
 CREATE TABLE IF NOT EXISTS ai (
     id TEXT PRIMARY KEY, version INT, aesthetic REAL, junk REAL, tag TEXT, emb BLOB);
+CREATE TABLE IF NOT EXISTS geo (
+    id TEXT PRIMARY KEY, version INT, lat REAL, lon REAL, place TEXT);
 """
 
 
@@ -138,6 +140,7 @@ class RunStats:
     analysed: int = 0
     reused: int = 0  # moved/copied photos recognised by their content
     rated: int = 0  # AI rating added
+    located: int = 0  # GPS position read and place assigned
     unchanged: int = 0
     removed: int = 0
     failed: int = 0
@@ -300,6 +303,7 @@ class ArchiveAnalyzer:
                 msg += f", {len(ai_only)} bekommen die KI-Bewertung"
             self.log(msg + "." + ("" if self.rater else " (ohne KI-Bewertung: Modell nicht installiert)"))
         self._process(todo, found, valid, rated, ai_only, dirty, stats, t0)
+        self._locate(found, stats)
 
         # folders: rate and rank again where something changed
         db.execute("DELETE FROM folders WHERE folder NOT IN (SELECT DISTINCT folder FROM files)")
@@ -469,6 +473,55 @@ class ArchiveAnalyzer:
         )
 
     # ------------------------------------------------------------------ housekeeping
+    def _locate(self, found: dict[str, tuple[Path, int, float]], stats: RunStats) -> None:
+        """Places from the GPS data: read once per photo (only the EXIF header,
+        quick), assigned again from the stored position when the place directory
+        changes."""
+        from concurrent.futures import ThreadPoolExecutor
+
+        from .places import GEO_VERSION, gazetteer, read_gps
+
+        db = self.db
+        have = {r[0]: (r[1], r[2], r[3]) for r in db.execute("SELECT id, version, lat, lon FROM geo")}
+        paths: dict[str, Path] = {}
+        for rel, pid in db.execute("SELECT rel, id FROM files WHERE id IS NOT NULL AND error IS NULL"):
+            if rel in found and pid not in paths:
+                paths[pid] = found[rel][0]
+        read = [pid for pid in paths if pid not in have]
+        again = [pid for pid, (v, _la, _lo) in have.items() if v != GEO_VERSION and pid in paths]
+        if not read and not again:
+            return
+        if read:
+            self._status("läuft", f"Lese Ortsangaben von {len(read)} Fotos …")
+        try:
+            gaz = gazetteer()
+        except (OSError, ValueError, KeyError) as exc:
+            self.log(f"Ortsverzeichnis nicht lesbar: {exc}")
+            return
+
+        def place_of(pos):
+            if pos is None:
+                return None
+            p = gaz.place_of(*pos)
+            return p.key() if p else None
+
+        with_gps = 0
+        for pid in again:
+            _v, la, lo = have[pid]
+            pos = (la, lo) if la is not None else None
+            db.execute("UPDATE geo SET version = ?, place = ? WHERE id = ?", (GEO_VERSION, place_of(pos), pid))
+        with ThreadPoolExecutor(self.workers) as ex:
+            for n, (pid, pos) in enumerate(zip(read, ex.map(lambda q: read_gps(paths[q]), read)), 1):
+                with_gps += pos is not None
+                db.execute("INSERT OR REPLACE INTO geo VALUES (?, ?, ?, ?, ?)",
+                           (pid, GEO_VERSION, pos[0] if pos else None, pos[1] if pos else None, place_of(pos)))
+                if n % 2000 == 0:
+                    db.commit()
+        db.commit()
+        stats.located = len(read)
+        if read:
+            self.log(f"Ortsangaben: {len(read)} Fotos gelesen, {with_gps} mit GPS-Position.")
+
     def _collect_garbage(self) -> None:
         """Forget analyses (and previews) of photos that no longer exist anywhere."""
         db = self.db
@@ -481,6 +534,7 @@ class ArchiveAnalyzer:
                 pass
             db.execute("DELETE FROM photos WHERE id = ?", (pid,))
         db.execute("DELETE FROM ai WHERE id NOT IN (SELECT id FROM photos)")
+        db.execute("DELETE FROM geo WHERE id NOT IN (SELECT id FROM photos)")
         db.commit()
 
     def publish(self, force: bool = False) -> None:
@@ -510,6 +564,8 @@ class ArchiveAnalyzer:
             parts.append(f"{s.reused} verschoben/kopiert erkannt")
         if s.rated:
             parts.append(f"{s.rated} mit KI bewertet")
+        if s.located:
+            parts.append(f"{s.located} Ortsangaben gelesen")
         if s.removed:
             parts.append(f"{s.removed} entfernt")
         if s.failed:
@@ -774,6 +830,23 @@ class Archive:
                            (AI_VERSION,))
         return rows[0][0] if rows else 0
 
+    def place_count(self) -> int:
+        """Photos with a place (from their GPS position)."""
+        rows = self._query("SELECT COUNT(*) FROM files f JOIN geo g ON g.id = f.id WHERE g.place IS NOT NULL")
+        return rows[0][0] if rows else 0
+
+    def places(self, folders: list[str]) -> dict[str, str]:
+        """{rel: place key} (see :class:`.places.Place`) of the photos in ``folders``
+        that have a GPS position. Empty for archives of an older NAS version."""
+        out: dict[str, str] = {}
+        for i in range(0, len(folders), 200):
+            part = folders[i:i + 200]
+            rows = self._query(
+                "SELECT f.rel, g.place FROM files f JOIN geo g ON g.id = f.id "
+                f"WHERE g.place IS NOT NULL AND f.folder IN ({','.join('?' * len(part))})", tuple(part))
+            out.update(rows)
+        return out
+
     def folders(self) -> list[FolderEntry]:
         from .ai import AI_VERSION
 
@@ -813,6 +886,7 @@ class Archive:
         across: bool = False,
         relevance: dict[str, float] | None = None,
         min_relevance: float = 0.0,
+        only: set[str] | None = None,
     ) -> Choice:
         """Filter ``entries`` (of one or several folders) and pick the ``n`` to show.
 
@@ -828,6 +902,7 @@ class Archive:
           :mod:`.search`): only photos with at least ``min_relevance``, the most
           relevant first. Screenshots & co. are not left out then: the search
           says what is wanted.
+        - ``only``: only these photos (e.g. those taken at a place)
         """
         fav = self.favourites()
         tags: dict[str, int] = {}
@@ -843,6 +918,8 @@ class Archive:
         for e in entries:
             mark = fav.get(e.rel, 0)
             if mark < 0 and not show_hidden:
+                continue
+            if only is not None and e.rel not in only:
                 continue
             if relevance is not None:
                 r = relevance.get(e.rel)

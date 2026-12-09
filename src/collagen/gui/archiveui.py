@@ -35,7 +35,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..core import search
+from ..core import places, search
 from ..core.archive import FACE_FILTERS, MONTHS, Archive, Choice, Entry, face_kinds
 
 THUMB = 220
@@ -120,6 +120,9 @@ class ArchiveBrowser(QDialog):
         self._rel_cache: dict[tuple, dict[str, float]] = {}  # (scope, text, examples) -> {rel: relevance}
         self._relevance_now: dict[str, float] = {}
         self._searched = ""  # the search text in effect
+        self._clip_text = ""  # the part of it searched in the photos (without a place name)
+        self._place: tuple[str, set[str]] | None = None  # place name in the search text, photos taken there
+        self._place_cache: dict[str, tuple[dict, dict]] = {}  # scope -> ({rel: place key}, lookup table)
         self._examples: list[str] = []  # example photos of "find similar"
         self._example_vec = None  # their mean embedding (kept when the scope changes)
         self._search_problem = ""
@@ -188,7 +191,9 @@ class ArchiveBrowser(QDialog):
                                "oder ein kurzer Satz) – im gewählten Ordner, Monat oder Jahr. Die passendsten "
                                "Fotos stehen vorne; die Filter darunter gelten weiter.\n"
                                "Seltene Wörter und Spitznamen kennt das Modell kaum – dann beschreiben: "
-                               "„Trabant Auto“ oder „altes DDR-Auto“ statt „Trabi“.")
+                               "„Trabant Auto“ oder „altes DDR-Auto“ statt „Trabi“.\n"
+                               "Ortsnamen suchen nach dem Aufnahmeort (aus den GPS-Daten): „Dresden“, „Sachsen“, "
+                               "„Kuchen in Dresden“. In Anführungszeichen („\"Essen\"“) wird nur im Bild gesucht.")
         self._search_timer = QTimer(self)
         self._search_timer.setSingleShot(True)
         self._search_timer.setInterval(600)
@@ -319,6 +324,7 @@ class ArchiveBrowser(QDialog):
             self.archive.refresh(force=True)
         self._cache.clear()
         self._emb_cache.clear()
+        self._place_cache.clear()
         self._rel_cache.clear()
         current = self.current_scope()
         folders = self.archive.folders()
@@ -390,6 +396,9 @@ class ArchiveBrowser(QDialog):
         rated = sum(f.rated for f in folders)
         if rated:
             text += f", {'alle' if rated >= total else rated} mit KI bewertet"
+        located = self.archive.place_count()
+        if located:
+            text += f", {located} mit Aufnahmeort"
         if pub:
             text += f" · Stand {pub:%d.%m.%Y %H:%M}"
         if st.get("zustand") == "läuft":
@@ -505,8 +514,9 @@ class ArchiveBrowser(QDialog):
             self._entries = []
             self._update_buttons()
             return
+        self._split_search(key)
         relevance = self._relevance(key)
-        if self._searching() and relevance is None:  # the search cannot run: say why instead of showing all
+        if (self._clip_text or self._examples) and relevance is None:  # the search cannot run: say why instead of showing all
             self._choice = None
             self._entries = []
             self.summary.setText(self._search_problem)
@@ -519,7 +529,8 @@ class ArchiveBrowser(QDialog):
             show_junk=self.show_junk.isChecked(),
             show_hidden=self.show_hidden.isChecked(), across=not key.startswith("f:"),
             relevance=relevance,
-            min_relevance=search.cutoff(relevance or {}, self.strict.currentData(), exclude=set(self._examples)))
+            min_relevance=search.cutoff(relevance or {}, self.strict.currentData(), exclude=set(self._examples)),
+            only=self._place[1] if self._place else None)
         self._choice = ch
         self._entries = ch.entries
         for e in ch.entries:
@@ -540,6 +551,20 @@ class ArchiveBrowser(QDialog):
         shown = len(ch.entries)
         if ch.total == 0:
             return "Keine analysierten Fotos."
+        if self._place and not (self._clip_text or self._examples):
+            where = f"aus {self._place[0]}"
+            if shown == 0:
+                text = f"Keine Fotos {where} passen zu den Filtern."
+            elif shown < ch.matching:
+                text = f"{ch.matching} Fotos {where}, zeigt die besten {shown}."
+            else:
+                text = f"Zeigt alle {shown} Fotos {where}."
+            missing = ch.total - len(self._places(self.current_scope() or "")[0])
+            if missing > 0:
+                text += f" {missing} Fotos ohne GPS-Position können nicht dabei sein."
+            if ch.unrated:
+                text += f" {ch.unrated} noch ohne KI-Note sind ausgeblendet."
+            return text
         if self._searching():
             q = self._search_label()
             if shown == 0:
@@ -591,6 +616,9 @@ class ArchiveBrowser(QDialog):
             n = len(e.metrics.faces or [])
             tip.append("keine Gesichter" if n == 0 else ("1 Gesicht" if n == 1 else f"{n} Gesichter"))
         tip.append(f"{e.width} × {e.height} px")
+        where = self._places(self.current_scope() or "")[0].get(e.rel)
+        if where:
+            tip.append(f"Aufgenommen in {places.Place.from_key(where).label()}")
         if e.taken:
             tip.append(f"{e.taken:%d.%m.%Y %H:%M}")
         if e.hints:
@@ -637,12 +665,40 @@ class ArchiveBrowser(QDialog):
     def _search_label(self) -> str:
         """„Trabant“ / ähnlich wie IMG_1.jpg / zu „Trabant“ und ähnlich wie 3 Fotos – for the summary."""
         parts = []
-        if self._searched:
-            parts.append(f"zu „{self._searched}“")
+        if self._clip_text:
+            parts.append(f"zu „{self._clip_text}“")
         if self._examples:
             n = len(self._examples)
             parts.append("ähnlich wie " + (self._examples[0].rsplit("/", 1)[-1] if n == 1 else f"{n} Fotos"))
-        return " und ".join(parts)
+        text = " und ".join(parts)
+        if self._place:
+            text += f" in {self._place[0]}"
+        return text
+
+    def _places(self, key: str) -> tuple[dict[str, str], dict]:
+        """({rel: place key}, lookup table) of the scope ``key``."""
+        if key not in self._place_cache:
+            item = self.tree.currentItem()
+            folders = item.data(0, ROLE_FOLDERS) or [] if item is not None and item.data(0, ROLE_SCOPE) == key else []
+            found = self.archive.places(folders)
+            self._place_cache[key] = (found, places.index(found))
+        return self._place_cache[key]
+
+    def _split_search(self, key: str) -> None:
+        """Place name in the search text? Then that is a filter and the rest is
+        searched in the photos. Quoted text is only searched in the photos."""
+        text = self._searched
+        self._place = None
+        quotes = "\"'„“”‚‘’"
+        if len(text) >= 2 and text[0] in quotes and text[-1] in quotes:
+            self._clip_text = text[1:-1].strip()
+            return
+        self._clip_text = text
+        if text:
+            hit = places.split_query(text, self._places(key)[1])
+            if hit is not None:
+                name, self._clip_text, rels = hit
+                self._place = (name, rels)
 
     def find_similar(self, rels: list[str]) -> None:
         """Search photos like ``rels`` (in every scope chosen from now on); [] ends it."""
@@ -674,10 +730,10 @@ class ArchiveBrowser(QDialog):
         example photos, or None (no search, or it cannot run:
         :attr:`_search_problem` says why)."""
         self._search_problem = ""
-        if not self._searching():
+        if not (self._clip_text or self._examples):
             self.search_dl.hide()
             return None
-        if self._searched:  # the text needs the language model; examples alone do not
+        if self._clip_text:  # the text needs the language model; examples alone do not
             missing = search.missing_packages()
             if missing:
                 self._search_problem = (f"Für die Suche fehlen Python-Pakete ({', '.join(missing)}). Collagen einmal "
@@ -701,12 +757,12 @@ class ArchiveBrowser(QDialog):
             else:
                 self._search_problem = "Für diese Fotos hat das NAS noch keine KI-Daten – die KI-Bewertung läuft noch."
             return None
-        ck = (key, self._searched, tuple(self._examples))
+        ck = (key, self._clip_text, tuple(self._examples))
         if ck not in self._rel_cache:
             QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
             try:
-                encoder = search.get_encoder() if self._searched else None  # about a second the first time
-                self._rel_cache[ck] = search.relevance(encoder, self._searched, emb, self._example_vec)
+                encoder = search.get_encoder() if self._clip_text else None  # about a second the first time
+                self._rel_cache[ck] = search.relevance(encoder, self._clip_text, emb, self._example_vec)
             except Exception as ex:  # damaged model file, onnxruntime trouble, …
                 self._search_problem = f"Die Suche funktioniert gerade nicht: {ex}"
                 return None

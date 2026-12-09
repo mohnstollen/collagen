@@ -218,6 +218,11 @@ die Fotos selbst werden nie verändert. Einrichtung: [nas/ANLEITUNG.md](nas/ANLE
   Beim ersten Mal lädt Collagen das Sprachmodell (139 MB, einmalig); gesucht wird lokal auf
   dem Laptop, nichts geht ins Internet. Bei „Normal“ und „Eng“ muss ein Foto fast so gut passen
   wie die besten Treffer – „Mercedes“ zwischen lauter Autos liefert nicht mehr jedes Auto
+- **Suche nach Ort:** ein Ortsname im Suchfeld sucht nach dem Aufnahmeort (aus den GPS-Daten
+  der Fotos): „Dresden“ (mit allen Stadtteilen), „Blasewitz“, „Landkreis Meißen“, „Sachsen“,
+  „Italien“ – auch zusammen mit einer Bildsuche: „Kuchen in Dresden“. Das Ortsverzeichnis
+  (GeoNames) ist eingebaut, es geht nichts ins Internet. In Anführungszeichen („"Essen"“) wird
+  nur im Bild gesucht, nicht nach der Stadt. Der Aufnahmeort steht auch im Tooltip jedes Fotos
 - **Ähnliche suchen** (S): ein oder mehrere Fotos auswählen – Collagen sucht Fotos, auf denen
   Ähnliches zu sehen ist; ideal für Dinge, die das Sprachmodell nicht kennt („alle Trabis im
   Mai“: einen Trabi auswählen, dann links den Monat oder das Jahr anklicken). Braucht kein
@@ -273,6 +278,7 @@ Fotoarchiv analysieren (läuft normalerweise im Docker-Container auf dem NAS):
 ~/collagen/collagen.sh archiv status /mnt/nas/Fotos
 ~/collagen/collagen.sh archiv beste /mnt/nas/Fotos "2026/26-01-11 SchneeHerzoBase" -n 10
 ~/collagen/collagen.sh archiv suchen /mnt/nas/Fotos "Kuchen auf dem Tisch" --ordner 2026/26-07
+~/collagen/collagen.sh archiv suchen /mnt/nas/Fotos Dresden --ordner 2026
 ~/collagen/collagen.sh archiv suchen /mnt/nas/Fotos --wie "2026/26-05-01 Treffen/IMG_1234.jpg" --ordner 2026
 ```
 

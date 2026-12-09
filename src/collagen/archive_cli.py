@@ -130,7 +130,8 @@ def status(args) -> int:
     if st:
         print(f"Zustand: {st.get('zustand', '?')} – {st.get('meldung', '')} (Stand {st.get('stand', '?')})")
     pub = a.published()
-    print(f"Ordner: {len(folders)}, Fotos: {sum(f.photos for f in folders)}, KI-bewertet: {a.ai_count()}"
+    print(f"Ordner: {len(folders)}, Fotos: {sum(f.photos for f in folders)}, KI-bewertet: {a.ai_count()}, "
+          f"mit Ortsangabe: {a.place_count()}"
           + (f", veröffentlicht {pub:%d.%m.%Y %H:%M}" if pub else ""))
     for e in st.get("fehler", [])[:10]:
         print(f"  nicht lesbar: {e}")
@@ -154,12 +155,20 @@ def best(args) -> int:
 
 
 def find(args) -> int:
-    from .core import search
+    from .core import places, search
     from .core.archive import open_archive
 
     if not args.text.strip() and not args.wie:
         print("Suchtext oder --wie FOTO angeben.", file=sys.stderr)
         return 2
+    a = open_archive(args.wurzel.resolve())
+    prefix = args.ordner.strip("/")
+    folders = [f.folder for f in a.folders() if f.folder.startswith(prefix)]
+    only = None
+    hit = places.split_query(args.text, places.index(a.places(folders)))
+    if hit is not None:
+        place, args.text, only = hit
+        print(f"Ort: {place} ({len(only)} Fotos)", file=sys.stderr)
     if args.text.strip():
         missing = search.missing_packages()
         if missing:
@@ -168,7 +177,6 @@ def find(args) -> int:
         if not search.model_ready():
             print(f"Lade einmalig das Suchmodell ({search.DOWNLOAD_SIZE / 1e6:.0f} MB) …", file=sys.stderr)
             search.download()
-    a = open_archive(args.wurzel.resolve())
     examples = [w.strip("/") for w in args.wie]
     example = None
     if examples:
@@ -176,8 +184,11 @@ def find(args) -> int:
         if example is None:
             print("Für die Beispielfotos gibt es keine KI-Daten.", file=sys.stderr)
             return 1
-    prefix = args.ordner.strip("/")
-    folders = [f.folder for f in a.folders() if f.folder.startswith(prefix)]
+    if only is not None and not args.text.strip() and not examples:
+        ch = a.choose(a.entries_in(folders), args.n, only=only, across=True)
+        for e in ch.entries:
+            print(e.rel)
+        return 0 if ch.entries else 1
     emb = a.embeddings(folders)
     if not emb:
         print("Keine KI-Daten zum Durchsuchen (NAS-Programm aktualisieren oder KI-Bewertung abwarten).",
@@ -185,7 +196,7 @@ def find(args) -> int:
         return 1
     rel = search.relevance(search.get_encoder() if args.text.strip() else None, args.text, emb, example)
     ch = a.choose(a.entries_in(folders), args.n, show_hidden=True, relevance=rel,
-                  min_relevance=search.cutoff(rel, args.treffer, exclude=set(examples)))
+                  min_relevance=search.cutoff(rel, args.treffer, exclude=set(examples)), only=only)
     for e in ch.entries:
         print(f"{rel[e.rel]:5.2f}  {e.rel}")
     print(f"{ch.matching} Treffer in {len(emb)} Fotos", file=sys.stderr)

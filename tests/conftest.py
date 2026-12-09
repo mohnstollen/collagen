@@ -11,7 +11,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 
-def make_photo(path: Path, size=(1200, 800), color=(200, 120, 60), orientation=None, date=None, icc=None, blur=False):
+def make_photo(path: Path, size=(1200, 800), color=(200, 120, 60), orientation=None, date=None, icc=None, blur=False,
+               gps=None):
     """Write a synthetic photo with a pattern so sharpness can be measured."""
     w, h = size
     rng = np.random.default_rng(abs(hash((path.name, size))) % (2**32))
@@ -31,6 +32,10 @@ def make_photo(path: Path, size=(1200, 800), color=(200, 120, 60), orientation=N
         exif[0x0112] = orientation
     if date:
         exif.get_ifd(0x8769)[0x9003] = date
+    if gps:  # (latitude, longitude) in degrees
+        lat, lon = gps
+        dms = [(int(abs(v)), int(abs(v) * 60 % 60), round(abs(v) * 3600 % 60, 2)) for v in (lat, lon)]
+        exif[0x8825] = {1: "N" if lat >= 0 else "S", 2: dms[0], 3: "E" if lon >= 0 else "W", 4: dms[1]}
     kwargs = {}
     if icc:
         kwargs["icc_profile"] = icc

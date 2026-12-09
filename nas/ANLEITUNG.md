@@ -99,6 +99,8 @@ Neue Collagen-Version nach `docker/collagen` kopieren (vorhandene Dateien ersetz
 
 Mit der Version, die die **Suche im Bild** mitbringt, veröffentlicht der Container zusätzlich die „Bedeutungs-Fingerabdrücke“ der KI (etwa 1 KB pro Foto, bei 25.000 Fotos rund 25 MB im Archiv). Neu analysiert wird dafür nichts: Nach „Neu bereitstellen“ sind sie mit dem nächsten Zwischenstand da – spätestens nach dem ersten Lauf, sonst nach 15 Minuten. Bis dahin meldet Collagen bei einer Suche, dass das NAS-Programm aktualisiert werden muss.
 
+Mit der Version, die die **Suche nach Ort** mitbringt, liest der Container einmal die GPS-Position aller Fotos (nur den Dateikopf, nicht das ganze Bild – bei 25.000 Fotos ein paar Minuten) und ordnet ihr den Ort zu: Ortsteil, Gemeinde, Landkreis, Bundesland, Land. Das Ortsverzeichnis steckt im Programm, das NAS fragt dafür keinen Internetdienst. Im Protokoll steht dann etwa „Ortsangaben: 25094 Fotos gelesen, 21000 mit GPS-Position“.
+
 Kam die KI-Bewertung mit dem Update neu dazu, bewertet der Container die schon analysierten Fotos nur nach. Dafür nimmt er die fertigen Vorschaubilder, die Originale werden nicht noch einmal gelesen. Im Protokoll steht dann zum Beispiel „25094 bekommen die KI-Bewertung“.
 
 ## Gut zu wissen
