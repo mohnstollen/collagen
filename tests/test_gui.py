@@ -699,6 +699,57 @@ def test_swap_mode_by_click(app, win, photo_dir):
     assert view._cells[2]._on_swap_button(c) and not view._cells[2]._on_swap_button(view._cells[2].remove_button()[0])
 
 
+
+def test_drag_cell_into_row(app, win, photo_dir):
+    """Dragging a cell onto another of its row inserts it there (marker line, undo);
+    with Shift it swaps the photos as before."""
+    from PySide6.QtCore import QByteArray, QMimeData
+    from PySide6.QtGui import QDragMoveEvent, QDropEvent
+
+    from collagen.core.layout import Rect
+    from collagen.gui.canvas import MIME_CELL
+
+    w = win
+    open_and_fill(app, w, photo_dir)
+    view = w.canvas
+    prj = w.project
+    n = len(prj.cells)
+    # one wide photo on top, the others in a row below
+    prj.cells[0].rect = Rect(10, 10, 200, 100)
+    x = 10.0
+    for c in prj.cells[1:]:
+        c.rect, c.angle = Rect(x, 113, 40 if c is prj.cells[1] else 30, 60), 0.0
+        x += c.rect.w + 3
+    view.refresh()
+    last = n - 1
+    paths = [c.path for c in prj.cells]
+
+    def event(cls, index: int, frac: float, mods=Qt.KeyboardModifier.NoModifier):
+        r = prj.cells[index].rect
+        pos = view.mapFromScene(QPointF(r.x + r.w * frac, r.y + r.h / 2))
+        return cls(QPointF(pos), Qt.DropAction.MoveAction, md, Qt.MouseButton.LeftButton, mods)
+
+    md = QMimeData()  # outlives the events, which do not own it
+    md.setData(MIME_CELL, QByteArray(str(last).encode()))
+
+    view.dragMoveEvent(event(QDragMoveEvent, 1, 0.2))
+    assert view.drop_line is not None and view.drag_target == -1
+    assert view.drop_line.x1() < prj.cells[1].rect.x  # marker left of the first cell
+    view.viewport().repaint()
+    view.dropEvent(event(QDropEvent, 1, 0.2))
+    assert view.drop_line is None
+    assert prj.cells[last].rect.x == pytest.approx(10) and prj.cells[1].rect.x == pytest.approx(43)
+    assert [c.path for c in prj.cells] == paths  # the photos stay in their cells
+    w.undo.undo()
+    assert w.project.cells[last].rect.x > 100 and w.project.cells[1].rect.x == pytest.approx(10)
+    # Shift: plain swap of the photos
+    prj = w.project
+    view.dragMoveEvent(event(QDragMoveEvent, 1, 0.2, Qt.KeyboardModifier.ShiftModifier))
+    assert view.drop_line is None and view.drag_target == 1
+    view.dropEvent(event(QDropEvent, 1, 0.2, Qt.KeyboardModifier.ShiftModifier))
+    assert w.project.cells[1].path == paths[last] and w.project.cells[1].rect.x == pytest.approx(10)
+
+
 def test_many_photos_warning_and_auto_select(app, win, tmp_path, monkeypatch):
     from conftest import make_photo
 

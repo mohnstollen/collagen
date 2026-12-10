@@ -9,7 +9,7 @@ import math
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QByteArray, QMimeData, QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import QByteArray, QLineF, QMimeData, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import (
     QBrush,
     QColor,
@@ -449,6 +449,7 @@ class CellItem(QGraphicsItem):
                 f"effektiv {dpi:.0f} dpi ({status})\n"
                 "Ziehen: Ausschnitt verschieben · Mausrad: zoomen\n"
                 "⇄ ziehen (oder Strg+Ziehen): mit anderem Feld tauschen oder zurück in den Fotopool\n"
+                "  in derselben Reihe: davor/dahinter einfügen, die Reihe rückt nach (Umschalt: tauschen)\n"
                 "Doppelklick: Ausschnitt zurücksetzen · ×: aus der Collage nehmen"
                 + ("\nDoppelklick auf den weißen Rand unten: beschriften" if self.view.project.frame == "polaroid" else "")
                 + ("\n🔒 gesperrt: bleibt beim Neu-Anordnen an seinem Platz (L)" if self.cell.path in self.view.project.locked
@@ -713,6 +714,11 @@ class OverlayItem(QGraphicsItem):
                 Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap,
                 "Fotos aus dem Fotopool hierher ziehen\n(mehrere markieren geht auch)",
             )
+        if self.view.drop_line is not None:  # insert marker while dragging a cell
+            pen = QPen(QColor("#2e9d4f"), 5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+            pen.setCosmetic(True)
+            painter.setPen(pen)
+            painter.drawLine(self.view.drop_line)
         if self.view.drag_add:
             pen = QPen(QColor("#2e9d4f"), 4, Qt.PenStyle.DashLine)
             pen.setCosmetic(True)
@@ -731,6 +737,7 @@ class CanvasView(QGraphicsView):
     cellSelected = Signal(int)
     cropChanged = Signal(int, object, bool, object, bool)  # index, crop, final, before, merge
     swapRequested = Signal(int, int)
+    moveRequested = Signal(int, int, bool)  # cell, next to this cell, after it (same row/column)
     photosDropped = Signal(list, int, bool)  # paths from the pool, cell index, replace
     filesDropped = Signal(list, int, bool)  # paths from the file manager, cell index, replace
     removeRequested = Signal(int)  # cell index
@@ -754,6 +761,7 @@ class CanvasView(QGraphicsView):
         self.drag_target = -1  # cell highlighted for "replace"
         self.drag_add = False  # whole sheet highlighted for "add"
         self.swap_source = -1  # "swap with …" picked this cell; the next click swaps
+        self.drop_line: QLineF | None = None  # where a dragged cell would be inserted
         self.freeform = False  # free arrangement: drag moves, handles resize and rotate
         self._free_item: "CellItem | None" = None  # handle drag routed by the view
         self.zoom: float | None = None  # None = whole page, else 1.0 = print size on screen
@@ -1017,12 +1025,45 @@ class CanvasView(QGraphicsView):
         else:
             event.ignore()
 
+    def _move_plan(self, event, src: int, target: int) -> tuple[bool, QLineF] | None:
+        """For a cell dragged onto another one of the same row (column): insert it before
+        or after the target, depending on the half it is over, and the marker line for it.
+        Shift keeps the plain swap."""
+        prj = self.project
+        if prj is None or target < 0 or event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
+            return None
+        line = prj.shared_line(src, target)
+        if line is None:
+            return None
+        vertical = line[0]
+        r = prj.cells[target].rect
+        p = self.mapToScene(event.position().toPoint())
+        after = p.y() > r.y + r.h / 2 if vertical else p.x() > r.x + r.w / 2
+        if prj.move_plan(src, target, after) is None:
+            return None
+        d = prj.style.gap_mm / 2
+        if vertical:
+            y = r.y + r.h + d if after else r.y - d
+            return after, QLineF(r.x, y, r.x + r.w, y)
+        x = r.x + r.w + d if after else r.x - d
+        return after, QLineF(x, r.y, x, r.y + r.h)
+
+    def _set_drop_line(self, line: "QLineF | None") -> None:
+        if line != self.drop_line:
+            self.drop_line = line
+            self._overlay.update()
+            self.viewport().update()
+
     def dragMoveEvent(self, event) -> None:
         md = event.mimeData()
         cell = self._cell_at(event.position().toPoint())
         if md.hasFormat(MIME_CELL):
             src = int(bytes(md.data(MIME_CELL)).decode())
-            if cell >= 0 and cell != src:
+            plan = self._move_plan(event, src, cell) if cell != src else None
+            self._set_drop_line(plan[1] if plan else None)
+            if plan is not None:
+                self._set_drag_state(-1, False, "Loslassen: hier einfügen, die Reihe rückt nach · mit Umschalt: Fotos tauschen")
+            elif cell >= 0 and cell != src:
                 self._set_drag_state(cell, False, "Loslassen: Fotos tauschen")
             else:
                 self._set_drag_state(-1, False, "Auf ein anderes Foto ziehen zum Tauschen, auf den Fotopool zum Entfernen")
@@ -1038,6 +1079,7 @@ class CanvasView(QGraphicsView):
         event.ignore()
 
     def dragLeaveEvent(self, event) -> None:
+        self._set_drop_line(None)
         self._set_drag_state(-1, False, "")
         super().dragLeaveEvent(event)
 
@@ -1045,10 +1087,14 @@ class CanvasView(QGraphicsView):
         md = event.mimeData()
         target = self._cell_at(event.position().toPoint())
         replace = self._replace_mode(event) and target >= 0
+        self._set_drop_line(None)
         self._set_drag_state(-1, False, "")
         if md.hasFormat(MIME_CELL):
             src = int(bytes(md.data(MIME_CELL)).decode())
-            if target >= 0 and target != src:
+            plan = self._move_plan(event, src, target) if target != src else None
+            if plan is not None:
+                self.moveRequested.emit(src, target, plan[0])
+            elif target >= 0 and target != src:
                 self.swapRequested.emit(src, target)
             event.acceptProposedAction()
         elif md.hasFormat(MIME_PHOTO):
