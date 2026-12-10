@@ -10,7 +10,7 @@ import threading
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QMimeData, QObject, QRunnable, QSize, Qt, QThreadPool, QTimer, QUrl, Signal
-from PySide6.QtGui import QIcon, QImage, QImageReader, QPixmap
+from PySide6.QtGui import QIcon, QImage, QImageReader, QPixmap, QValidator
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -47,6 +47,36 @@ ROLE_FOLDER = Qt.ItemDataRole.UserRole + 1  # folder path (folder items only)
 ROLE_SCOPE = Qt.ItemDataRole.UserRole + 2  # key: "f:<folder>", "m:2026-10", "y:2026"
 ROLE_FOLDERS = Qt.ItemDataRole.UserRole + 3  # folders the item stands for
 GRADE_OFF = 30  # slider value meaning "no minimum"; value / 10 = AI grade
+COUNT_MAX = 500  # "Beste zeigen": above this comes "alle"
+
+
+class CountBox(QSpinBox):
+    """How many photos to show: 3 … COUNT_MAX, and one step above that "alle"."""
+
+    ALL = COUNT_MAX + 1
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setRange(3, self.ALL)
+
+    def limit(self) -> int | None:
+        """The number to show, None for all."""
+        return None if self.value() >= self.ALL else self.value()
+
+    def textFromValue(self, value: int) -> str:
+        return "alle" if value >= self.ALL else str(value)
+
+    def valueFromText(self, text: str) -> int:
+        text = text.strip()
+        return self.ALL if not text[:1].isdigit() else int(text)
+
+    def validate(self, text: str, pos: int):
+        t = text.strip().lower()
+        if t and not t[:1].isdigit():
+            state = (QValidator.State.Acceptable if t == "alle" else
+                     QValidator.State.Intermediate if "alle".startswith(t) else QValidator.State.Invalid)
+            return state, text, pos
+        return super().validate(text, pos)
 
 
 class _Loaded(QObject):
@@ -302,10 +332,11 @@ class ArchivePanel(QWidget):
         form.setContentsMargins(4, 0, 0, 0)
         form.setVerticalSpacing(3)
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
-        self.count = QSpinBox()
-        self.count.setRange(3, 200)
+        self.count = CountBox()
         self.count.setValue(count)
-        self.count.setToolTip("Wie viele der besten Fotos höchstens angezeigt werden")
+        self.count.setToolTip(f"Wie viele der besten Fotos höchstens angezeigt werden – über {COUNT_MAX} (oder "
+                              "„alle“ eintippen): alle Fotos. Für wirklich alle außerdem bei „Auch“ Screenshots "
+                              "und Ausgeblendete ankreuzen.")
         self.count.valueChanged.connect(lambda _v: self._fill())
         form.addRow("Beste zeigen", self.count)
         row = QHBoxLayout()
@@ -638,6 +669,10 @@ class ArchivePanel(QWidget):
         for i, (key, label) in enumerate(FACE_FILTERS):
             self.faces.setItemText(i, label if not key else f"{label} ({face_counts.get(key, 0)})")
 
+    def _limit(self) -> int:
+        n = self.count.limit()
+        return len(self._scope_entries()) if n is None else n
+
     def min_grade(self) -> float | None:
         v = self.grade.value()
         return None if v <= GRADE_OFF else v / 10
@@ -663,7 +698,7 @@ class ArchivePanel(QWidget):
             return
         self._relevance_now = relevance or {}
         ch = self.archive.choose(
-            self._scope_entries(), self.count.value(), min_grade=self.min_grade(),
+            self._scope_entries(), self._limit(), min_grade=self.min_grade(),
             tag=self.tag.currentData() or "", faces=self.faces.currentData() or "",
             show_junk=self.show_junk.isChecked(),
             show_hidden=self.show_hidden.isChecked(), across=not key.startswith("f:"),
@@ -1116,7 +1151,8 @@ class ArchivePanel(QWidget):
             parts.append("mit Screenshots")
         if self.show_hidden.isChecked():
             parts.append("mit Ausgeblendeten")
-        text = f"beste {self.count.value()}" + "".join(f" · {p}" for p in parts)
+        n = self.count.limit()
+        text = ("alle" if n is None else f"beste {n}") + "".join(f" · {p}" for p in parts)
         self.filter_info.setText(text)
         self.filter_info.setToolTip(text)
 

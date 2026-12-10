@@ -1518,7 +1518,10 @@ class MainWindow(QMainWindow):
             old.deleteLater()
         self.archive_hint.hide()
         thumb = int(self.settings.value("archiveThumb", 0) or 0)
-        panel = ArchivePanel(archive, self.archive_tab, **({"thumb": thumb} if thumb else {}))
+        count = int(self.settings.value("archiveCount", 0) or 0)
+        panel = ArchivePanel(archive, self.archive_tab, **({"thumb": thumb} if thumb else {}),
+                             **({"count": count} if count else {}))
+        panel.count.valueChanged.connect(lambda v: self.settings.setValue("archiveCount", v))
         panel.addRequested.connect(self._add_from_archive)
         panel.openFolderRequested.connect(self._on_files_dropped_folder)
         panel.thumbSizeChanged.connect(lambda v: self.settings.setValue("archiveThumb", v))

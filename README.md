@@ -217,7 +217,9 @@ die Fotos selbst werden nie verändert. Einrichtung: [nas/ANLEITUNG.md](nas/ANLE
 - **Platz auf kleinen Bildschirmen** (1366 × 768): Der Ordnerbaum klappt ein, sobald ein Ordner
   per Doppelklick oder Enter gewählt ist (der Knopf darüber zeigt ihn und klappt ihn wieder
   auf); die Filter liegen hinter „Filter ▸“, daneben steht, welche gerade gelten; die
-  Vorschaugröße ist einstellbar (Regler bei den Filtern, Strg+Mausrad). **F9** blendet die
+  Vorschaugröße ist einstellbar (Regler bei den Filtern, Strg+Mausrad). **Alle Fotos** eines
+  Ordners: „Beste zeigen“ über 500 hinaus hochzählen oder „alle“ eintippen (für wirklich alle
+  zusätzlich „Screenshots & Co.“ und „Ausgeblendete“ ankreuzen); die Einstellung bleibt. **F9** blendet die
   rechte Leiste „Einstellungen“ aus und ein – beim Aussuchen bekommt die Collage so die ganze
   Breite. Leistenbreiten und die ausgeblendete Leiste merkt sich Collagen
 - **Monat oder Jahr** anklicken: die besten Fotos aus allen Ordnern zusammen, über die Tage

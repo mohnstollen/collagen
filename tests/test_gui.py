@@ -1059,6 +1059,20 @@ def test_archive_browser_best_photos_into_pool(app, win, tmp_path, monkeypatch):
     b.count.setValue(3)
     assert b.grid.count() == 3
     assert b.summary.text() == "Zeigt die besten 3 von 7 Fotos."
+    # "alle": one step above the largest number, or typed in
+    b.count.setValue(b.count.maximum())
+    assert b.count.text() == "alle" and b.count.limit() is None
+    assert b.grid.count() == 7 and b.summary.text() == "Zeigt alle 7 Fotos." and b.filter_info.text() == "alle"
+    assert int(w.settings.value("archiveCount")) == b.count.maximum()  # remembered
+    b.count.lineEdit().selectAll()
+    QTest.keyClicks(b.count, "5")
+    b.count.interpretText()
+    assert b.count.value() == 5 and b.grid.count() == 5
+    b.count.lineEdit().selectAll()
+    QTest.keyClicks(b.count, "alle")
+    b.count.interpretText()
+    assert b.count.limit() is None and b.grid.count() == 7
+    b.count.setValue(3)
     # face filter: the synthetic photos have no faces
     assert b.faces.itemText(2) == "ohne Gesichter (7)"
     b.faces.setCurrentIndex(1)
@@ -1174,7 +1188,7 @@ def test_archive_panel_side_bar(app, win, tmp_path, monkeypatch):
     assert not b.tree_box.isVisible()
 
     # filters: folded, one line says what is in effect
-    assert not b.filter_box.isVisible() and b.filter_info.text() == "beste 12"
+    assert not b.filter_box.isVisible() and b.filter_info.text() == f"beste {b.count.value()}"
     b.filter_btn.click()
     assert b.filter_box.isVisible()
     b.shape.setCurrentIndex(2)
