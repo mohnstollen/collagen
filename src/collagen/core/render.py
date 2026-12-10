@@ -262,8 +262,7 @@ def render(
         bx0, by0, bx1, by1 = crop_box(info.width, info.height, iw / ih, crop)
         needed = iw / max(bx1 - bx0, 1e-6)
         img, _ = source(info, min(1.0, needed))
-        k = img.width / info.width  # actual scale of the loaded image
-        box = (bx0 * k, by0 * k, bx1 * k, by1 * k)
+        box = info.source_box((bx0, by0, bx1, by1), img.width, img.height)  # also for a trimmed photo
         photo = img.convert("RGB").resize((iw, ih), Image.Resampling.LANCZOS, box=box, reducing_gap=3.0)
         del img
         photo = apply_adjust(photo, cell.adjust if cell.adjust is not None else style.adjust)

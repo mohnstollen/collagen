@@ -59,6 +59,11 @@ def layout_pixmap(prj: Project, lay: Layout, paths: list[Path], proxies, size: i
             photo = QRectF(rect.x() + side, rect.y() + top, r.w - 2 * side, r.w - 2 * side)
         path = paths[cell.photo]
         img = adjusted(proxies.get(path), prj.adjust_for(path))
+        trim = prj.trims.get(path)
+        if img is not None and trim is not None:  # trimmed: only the section
+            x0, y0, x1, y1 = trim
+            img = img.copy(round(x0 * img.width()), round(y0 * img.height()),
+                           max(1, round((x1 - x0) * img.width())), max(1, round((y1 - y0) * img.height())))
         if img is not None:
             crop = crop_for(path, photo.width() / photo.height()) if crop_for else Crop()
             z = max(1.0, crop.zoom)

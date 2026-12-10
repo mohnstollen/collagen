@@ -1017,6 +1017,122 @@ def test_calendar_template_and_season_colors(app, win, calendar_dir):
     assert sug["season"][0].startswith("#")
 
 
+def test_trim_photo(app, win, photo_dir, monkeypatch):
+    """Zuschneiden: the frame keeps the cell's shape (the collage stays) or is
+    free (the collage is arranged anew); undo brings the whole photo back."""
+    from PySide6.QtCore import QRectF
+    from PySide6.QtGui import QImage
+
+    from collagen.gui.trimdialog import TrimDialog
+
+    # the dialog: a locked shape stays locked, free frames can be drawn
+    img = QImage(400, 300, QImage.Format.Format_RGB888)
+    img.fill(Qt.GlobalColor.white)
+    d = TrimDialog(img, (4000, 3000), (0.25, 0.0, 0.75, 1.0), 0.5, "x.jpg", keep=True)
+    r = d.view.rect_px
+    assert r.width() / r.height() == pytest.approx(0.5) and r.height() == pytest.approx(3000)
+    d.view.set_rect(QRectF(0, 0, 3000, 800))  # any shape asked for: still 1 : 2
+    assert d.view.rect_px.width() / d.view.rect_px.height() == pytest.approx(0.5)
+    d.keep.setChecked(False)
+    d.view.whole()
+    assert d.trim() is None
+    d.show()
+    app.processEvents()
+
+    def screen(x, y):
+        return d.view.to_screen(QRectF(x, y, 0, 0)).topLeft().toPoint()
+
+    # the frame is the whole photo: dragging inside draws a new one
+    QTest.mousePress(d.view, Qt.MouseButton.LeftButton, pos=screen(1000, 1000))
+    QTest.mouseMove(d.view, screen(2000, 2500))
+    QTest.mouseRelease(d.view, Qt.MouseButton.LeftButton, pos=screen(2000, 2500))
+    x0, y0, x1, y1 = d.trim()
+    assert (x0, y0, x1, y1) == (pytest.approx(0.25, abs=0.01), pytest.approx(1 / 3, abs=0.01),
+                                pytest.approx(0.5, abs=0.01), pytest.approx(5 / 6, abs=0.01))
+    # drag the frame: it moves, keeps its size and stays inside the photo
+    QTest.mousePress(d.view, Qt.MouseButton.LeftButton, pos=screen(1500, 2000))
+    QTest.mouseMove(d.view, screen(3900, 2900))
+    QTest.mouseRelease(d.view, Qt.MouseButton.LeftButton, pos=screen(3900, 2900))
+    r = d.view.rect_px
+    assert r.right() == pytest.approx(4000) and r.bottom() == pytest.approx(3000)
+    assert r.width() == pytest.approx(1000, abs=15) and r.height() == pytest.approx(1500, abs=15)
+    d.close()
+
+    w = win
+    open_and_fill(app, w, photo_dir)
+    wait(app, lambda: w.proxies.pending() == 0)
+    path = w.project.cells[0].path
+    rects = [c.rect for c in w.project.cells]
+    undo_before = w.undo.count()
+
+    def run(rect, keep):
+        def exec_(dlg):
+            dlg.keep.setChecked(keep)
+            dlg.view.set_rect(rect(dlg))
+            return 1
+        monkeypatch.setattr(TrimDialog, "exec", exec_)
+        w.trim_photo(0)
+
+    # keeping the cell's shape: a smaller section, the collage stays as it is
+    run(lambda dlg: QRectF(dlg.view.rect_px.x(), dlg.view.rect_px.y(),
+                           dlg.view.rect_px.width() / 2, dlg.view.rect_px.height() / 2), True)
+    assert path in w.project.trims and w.undo.count() == undo_before + 1
+    assert [c.rect for c in w.project.cells] == rects
+    info = w.project.trimmed(w.infos[path])
+    from collagen.core.layout import photo_area
+
+    assert info.aspect == pytest.approx(photo_area(rects[0], w.project.style.border_mm, w.project.frame).aspect,
+                                        rel=0.01)
+    w.undo.undo()
+    assert w.project.trims == {}
+
+    # free: a narrow strip, the collage is arranged anew around it
+    w.canvas.select(0)
+    run(lambda dlg: QRectF(0, 0, dlg.pw * 0.3, dlg.ph), False)
+    wait(app, layout_ready(w))
+    assert w.project.trims[path] == (0.0, 0.0, pytest.approx(0.3, abs=1e-4), 1.0)
+    assert w.undo.undoText() == "Zuschneiden"
+    assert str(w.settings.value("trimKeepAspect")) == "false"  # remembered
+    w.undo.undo()
+    wait(app, lambda: w._pending_cmd is None)
+    assert w.project.trims == {}
+
+
+def test_replace_by_similar_photo_dialog(app, win, photo_dir, monkeypatch):
+    """"Ersetzen durch ähnliches Foto": the candidates in a dialog, large enough to
+    tell them apart; Enter puts the chosen one into the cell."""
+    from collagen.gui.similardialog import SimilarDialog
+
+    w = win
+    open_and_fill(app, w, photo_dir)
+    wait(app, lambda: w.proxies.pending() == 0)
+    current = w.project.cells[0].path
+    w._toggle_used([w.project.cells[1].path])  # back to the pool
+    wait(app, layout_ready(w))
+    others = [p for p in w.project.photos if p in w.project.excluded]
+    assert others
+    dlg = SimilarDialog(current, others, w.proxies, w._photo_label, w, size=200)
+    assert dlg.grid.iconSize().width() == 200 and dlg.grid.count() == len(others)
+    assert not dlg.grid.item(0).icon().isNull()
+    dlg.set_size(320)
+    assert dlg.grid.iconSize().width() == 320 and dlg.size.value() == 320
+    dlg.show()
+    dlg.grid.setCurrentRow(0)
+    QTest.keyClick(dlg.grid, Qt.Key.Key_Return)
+    assert dlg.result() == 1 and dlg.chosen == others[0]
+
+    # from the main window: the chosen photo replaces the one in the cell
+    index = next(i for i, c in enumerate(w.project.cells) if c.path == current)
+
+    def exec_(d):
+        d.chosen = others[0]
+        return 1
+    monkeypatch.setattr(SimilarDialog, "exec", exec_)
+    w.choose_similar(index, others)
+    assert w.project.cells[index].path == others[0]
+    assert current in w.project.excluded
+
+
 def test_archive_browser_best_photos_into_pool(app, win, tmp_path, monkeypatch):
     """Photos analysed on the NAS: the window lists folders and the best photos,
     which go into the pool; previews come from the archive."""

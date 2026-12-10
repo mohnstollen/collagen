@@ -557,6 +557,60 @@ def test_project_smart_crop_and_hand_crop(photo_dir):
     assert req.faces is None
 
 
+def test_trim_photo_layout_render_faces_and_file(tmp_path):
+    """Zuschneiden: the section counts as the photo – its aspect for the layout,
+    its pixels in the export, faces relative to it – and is saved with the project."""
+    from PIL import Image
+
+    from collagen.core.layout import photo_area
+    from collagen.core.project import Project, read_infos
+
+    path = tmp_path / "halb.jpg"
+    img = Image.new("RGB", (2000, 1000), (220, 30, 30))  # left half red …
+    img.paste((30, 30, 220), (1000, 0, 2000, 1000))  # … right half blue
+    img.save(path, quality=95)
+    infos, _ = read_infos([path])
+    prj = Project()
+    prj.add_photos([path], infos)
+    prj.excluded.clear()
+    trim = (0.5, 0.0, 1.0, 1.0)  # the right, blue half: square
+    prj.crops[path] = Crop(1.5, 0.3, 0.5)
+    prj.set_trim(path, trim)
+    assert prj.trims[path] == trim and path not in prj.crops  # the old crop belonged to the whole photo
+    info = prj.trimmed(infos[path])
+    assert (info.width, info.height, info.full) == (1000, 1000, (2000, 1000)) and info.aspect == 1.0
+    assert prj.trimmed(info) is info  # trimming twice changes nothing
+
+    req, paths = prj.layout_request(infos)
+    assert req.aspects == [1.0] and req.pixel_sizes == [(1000, 1000)]
+    prj.apply_layout(suggest(req, "grid", 0)[0], paths)
+    layout, photos, crops = prj.render_inputs(infos)
+    assert photos[0].trim == trim
+    out = render(prj.profile, layout, photos, crops, prj.style, scale=0.05)
+    c = prj.cells[0].rect
+    r, g, b = out.convert("RGB").getpixel((int((c.x + c.w * 0.1) * out.width / prj.profile.canvas_width_mm),
+                                           int((c.y + c.h / 2) * out.height / prj.profile.canvas_height_mm)))
+    assert b > 150 and r < 100  # only blue: the red half is cut away
+
+    # faces: relative to the section; those outside it are gone
+    faces = [[0.1, 0.4, 0.1, 0.2, 0.9], [0.7, 0.4, 0.1, 0.2, 0.8]]
+    assert prj.trimmed_faces(path, faces) == [[pytest.approx(0.4), 0.4, pytest.approx(0.2), 0.2, 0.8]]
+    aspect = photo_area(prj.cells[0].rect, 0, "plain").aspect
+    assert prj.crop_for(path, aspect, infos[path], faces) == prj.crop_for(path, aspect, info, faces)
+
+    # saved and loaded; the whole photo again
+    file = tmp_path / "p.collagen"
+    prj.save(file)
+    again = Project.load(file)
+    assert again.trims == {path: trim}
+    again.set_trim(path, None)
+    assert again.trims == {}
+    again.set_trim(path, (0.0, 0.0, 1.0, 1.0))  # the whole photo is no trim
+    assert again.trims == {}
+    again.set_trim(path, (0.2, 0.2, 0.205, 0.9))  # too narrow: ignored
+    assert again.trims == {}
+
+
 def test_face_detection_runs_and_is_cached(tmp_path):
     import numpy as np
 

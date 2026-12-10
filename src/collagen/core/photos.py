@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import io
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 
@@ -52,6 +52,29 @@ class PhotoInfo:
     taken: datetime | None
     mtime: float
     filesize: int
+    trim: tuple[float, float, float, float] | None = None  # trimmed: (x0, y0, x1, y1) of the photo, 0..1
+    full: tuple[int, int] | None = None  # trimmed: size of the whole photo (width, height are the section's)
+
+    def trimmed(self, trim: tuple[float, float, float, float] | None) -> "PhotoInfo":
+        """The info of a section of this photo: width and height are the section's,
+        so layout, crops and resolution treat it like a photo of its own."""
+        if trim is None or self.trim is not None:
+            return self
+        x0, y0, x1, y1 = trim
+        return replace(self, width=max(1, round(self.width * (x1 - x0))), height=max(1, round(self.height * (y1 - y0))),
+                       trim=tuple(trim), full=(self.width, self.height))
+
+    def source_box(self, box: tuple[float, float, float, float], img_w: float, img_h: float) -> tuple[float, float, float, float]:
+        """``box`` in this info's pixels (of the section, if trimmed) → the same box in
+        an image of the whole photo that was loaded at ``img_w`` × ``img_h``."""
+        x0, y0, x1, y1 = box
+        if self.trim is None:
+            k = img_w / self.width
+            return x0 * k, y0 * k, x1 * k, y1 * k
+        fw, fh = self.full
+        ox, oy = self.trim[0] * fw, self.trim[1] * fh
+        kx, ky = img_w / fw, img_h / fh
+        return (x0 + ox) * kx, (y0 + oy) * ky, (x1 + ox) * kx, (y1 + oy) * ky
 
     @property
     def aspect(self) -> float:

@@ -184,7 +184,9 @@ class CellItem(QGraphicsItem):
 
     @property
     def info(self) -> "PhotoInfo | None":
-        return self.view.infos.get(self.cell.path)
+        """The photo as the collage sees it: the trimmed section, if it is trimmed."""
+        info = self.view.infos.get(self.cell.path)
+        return self.view.project.trimmed(info) if info is not None else None
 
     def rect(self) -> QRectF:
         return qrect(self.cell.rect)
@@ -196,7 +198,8 @@ class CellItem(QGraphicsItem):
     def crop(self) -> Crop:
         """Crop set by hand, else the smart crop around detected faces."""
         prj = self.view.project
-        return prj.crop_for(self.cell.path, self.inner().aspect, self.info, self.view.faces.get(self.cell.path))
+        return prj.crop_for(self.cell.path, self.inner().aspect, self.view.infos.get(self.cell.path),
+                            self.view.faces.get(self.cell.path))
 
     def boundingRect(self) -> QRectF:
         if self._deco_on() or self.view.freeform:
@@ -344,9 +347,9 @@ class CellItem(QGraphicsItem):
         info = self.info
         img = adjusted(self.view.proxies.get(self.cell.path), prj.adjust_for(self.cell.path)) if info else None
         if info is not None and img is not None and inner.width() > 0 and inner.height() > 0:
-            x0, y0, x1, y1 = crop_box(info.width, info.height, inner.width() / inner.height(), self.crop())
-            k = img.width() / info.width
-            painter.drawImage(inner, img, QRectF(x0 * k, y0 * k, (x1 - x0) * k, (y1 - y0) * k))
+            box = crop_box(info.width, info.height, inner.width() / inner.height(), self.crop())
+            x0, y0, x1, y1 = info.source_box(box, img.width(), img.height())
+            painter.drawImage(inner, img, QRectF(x0, y0, x1 - x0, y1 - y0))
         else:
             painter.fillRect(inner, QColor("#c8c8c8"))
             painter.setPen(QColor("#555"))

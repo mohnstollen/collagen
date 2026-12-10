@@ -600,6 +600,7 @@ class MainWindow(QMainWindow):
         act(m, "Als Hauptbild markieren (an/aus)", self.toggle_focus_selected, "H")
         act(m, "Feld sperren / entsperren", self.toggle_lock_selected, "L")
         act(m, "Foto korrigieren …", self.adjust_selected, "K")
+        act(m, "Foto zuschneiden …", self.trim_selected, "Z")
         self.act_free = act(m, "Freiform: Fotos frei verschieben, skalieren, drehen", self.set_freeform, "F")
         self.act_free.setCheckable(True)
         act(m, "Ganz nach vorne", lambda: self.restack_selected(True), "Ctrl+]")
@@ -1688,11 +1689,13 @@ class MainWindow(QMainWindow):
             self.thumb_size.setValue(self.pool.thumb)
             self.thumb_size.blockSignals(False)
 
-    def show_preview(self, path: Path | None = None) -> None:
-        """Fotopool → Leertaste: the photo large, arrow keys browse the pool."""
+    def show_preview(self, path: Path | None = None, keys: list[Path] | None = None, parent=None,
+                     actions=None) -> None:
+        """Fotopool → Leertaste: the photo large, arrow keys browse the pool (or ``keys``)."""
         from .viewer import Action, PhotoViewer
 
-        keys = self.pool.visible_paths()
+        keys = self.pool.visible_paths() if keys is None else list(keys)
+        own_actions = actions
         if path is None:
             current = self.pool.currentItem()
             path = current.data(Qt.ItemDataRole.UserRole + 1) if current is not None else None
@@ -1738,7 +1741,7 @@ class MainWindow(QMainWindow):
         old = getattr(self, "_viewer", None)
         if old is not None:
             old.close()
-        viewer = PhotoViewer(self, keys, keys.index(path), load, describe, actions)
+        viewer = PhotoViewer(parent or self, keys, keys.index(path), load, describe, own_actions or actions)
         self.proxies.ready.connect(viewer.image_ready)
 
         def gone(_r=0) -> None:
@@ -1965,6 +1968,9 @@ class MainWindow(QMainWindow):
         a_front = menu.addAction("Ganz nach vorne")
         a_back = menu.addAction("Ganz nach hinten")
         a_reset = menu.addAction("Ausschnitt zurücksetzen")
+        a_trim = menu.addAction("Zuschneiden …")
+        trimmed = 0 <= index < len(self.project.cells) and self.project.cells[index].path in self.project.trims
+        a_untrim = menu.addAction("Zuschnitt aufheben (ganzes Foto)") if trimmed else None
         a_adjust = menu.addAction("Foto korrigieren …")
         a_focus = menu.addAction("Als Hauptbild markieren (an/aus)")
         a_blur = menu.addAction("Als Unschärfe-Hintergrund verwenden")
@@ -1977,19 +1983,21 @@ class MainWindow(QMainWindow):
             path = self.project.cells[index].path
             pool = [p for p in self.project.photos if p in self.project.excluded and p in self.infos]
             similar = similar_photos(path, pool, self.infos, self.ratings)
-        sub = menu.addMenu("Ersetzen durch ähnliches Foto")
-        replace_actions = {}
-        for p in similar:
-            a = sub.addAction(self._photo_icon(p), self._photo_label(p))
-            replace_actions[a] = p
-        if not similar:
-            sub.setEnabled(False)
-            sub.setTitle("Ersetzen durch ähnliches Foto (keins im Fotopool)")
+        a_similar = menu.addAction(f"Ersetzen durch ähnliches Foto … ({len(similar)})" if similar else
+                                   "Ersetzen durch ähnliches Foto (keins im Fotopool)")
+        a_similar.setEnabled(bool(similar))
         menu.addSeparator()
         a_remove = menu.addAction("Aus der Collage nehmen")
         chosen = menu.exec(pos)
-        if chosen in replace_actions:
-            self.replace_cell(index, replace_actions[chosen])
+        if chosen is None:
+            return
+        if chosen == a_similar:
+            self.choose_similar(index, similar)
+        elif chosen == a_trim:
+            self.trim_photo(index)
+        elif a_untrim is not None and chosen == a_untrim:
+            path = self.project.cells[index].path
+            self.change("Zuschnitt aufheben", lambda: self.project.set_trim(path, None), relayout=True)
         elif chosen == a_adjust:
             self.adjust_photo(index)
         elif chosen == a_front:
@@ -2046,6 +2054,76 @@ class MainWindow(QMainWindow):
         if 0 <= self.canvas.selected < len(self.project.cells):
             self.adjust_photo(self.canvas.selected)
 
+    def trim_selected(self) -> None:
+        if 0 <= self.canvas.selected < len(self.project.cells):
+            self.trim_photo(self.canvas.selected)
+        else:
+            self.statusBar().showMessage("Erst ein Foto in der Collage anklicken, dann Z (Zuschneiden).", 5000)
+
+    def trim_photo(self, index: int) -> None:
+        """Zuschneiden: cut a section out of a photo. Keeping the cell's shape, the
+        photo fits its cell again; a free section rearranges the collage."""
+        from .adjusted import adjusted
+        from .trimdialog import TrimDialog
+        from ..core.layout import photo_area
+        from ..core.render import crop_box
+
+        prj = self.project
+        if not 0 <= index < len(prj.cells):
+            return
+        cell = prj.cells[index]
+        path = cell.path
+        raw = self.infos.get(path)
+        img = self.proxies.get(path)
+        if raw is None or img is None:
+            self.proxies.request(path)
+            self.statusBar().showMessage(f"{path.name} lädt noch – gleich noch einmal versuchen.", 5000)
+            return
+        aspect = photo_area(cell.rect, prj.style.border_mm, prj.frame).aspect
+        info = prj.trimmed(raw)
+        box = crop_box(info.width, info.height, aspect, prj.crop_for(path, aspect, raw, self.canvas.faces.get(path)))
+        x0, y0, x1, y1 = info.source_box(box, raw.width, raw.height)  # what the cell shows, in the whole photo
+        keep = str(self.settings.value("trimKeepAspect", "true")).lower() != "false"
+        dlg = TrimDialog(adjusted(img, prj.adjust_for(path)) or img, (raw.width, raw.height),
+                         (x0 / raw.width, y0 / raw.height, x1 / raw.width, y1 / raw.height), aspect,
+                         path.name, keep, self)
+        if not dlg.exec():
+            return
+        self.settings.setValue("trimKeepAspect", "true" if dlg.keep.isChecked() else "false")
+        trim = dlg.trim()
+        if trim == prj.trims.get(path) and path not in prj.crops:
+            return
+        new = raw.trimmed(trim)
+        relayout = abs(new.aspect / aspect - 1) > 0.02  # another shape: arrange the collage anew
+        self.change("Zuschneiden", lambda: prj.set_trim(path, trim), relayout=relayout)
+        if relayout:
+            self.statusBar().showMessage("Zugeschnitten – die Collage wird neu angeordnet (Strg+Z: zurück).", 6000)
+
+    def choose_similar(self, index: int, similar: list[Path]) -> None:
+        """"Ersetzen durch ähnliches Foto": the candidates large, for comparing."""
+        from .similardialog import SimilarDialog
+        from .viewer import Action
+
+        if not similar or not 0 <= index < len(self.project.cells):
+            return
+        current = self.project.cells[index].path
+        dlg: SimilarDialog | None = None
+
+        def preview(keys, path):
+            def actions(p):
+                return [Action("Dieses Foto einsetzen", "Return", lambda: (setattr(dlg, "chosen", p), dlg.accept()))]
+            self.show_preview(path, keys=keys, parent=dlg, actions=actions)
+
+        size = int(self.settings.value("similarThumb", 0) or 0) or 220
+        dlg = SimilarDialog(current, similar, self.proxies, self._photo_label, self, size=size, preview=preview)
+        ok = dlg.exec()
+        self.settings.setValue("similarThumb", dlg.thumb)
+        viewer = getattr(self, "_viewer", None)
+        if viewer is not None:
+            viewer.close()
+        if ok and dlg.chosen is not None:
+            self.replace_cell(index, dlg.chosen)
+
     def proof_dialog(self) -> None:
         """Test print: a region around the selected photo at 100 % on A4 (PDF)."""
         prj = self.project
@@ -2087,14 +2165,6 @@ class MainWindow(QMainWindow):
 
         run_async(proof_sheet, path, prj.profile, layout, photos, crops, deepcopy(prj.style), center,
                   on_done=done, on_error=failed)
-
-    def _photo_icon(self, path: Path) -> QIcon:
-        img = self.proxies.get(path)
-        if img is None:
-            self.proxies.request(path)
-            return QIcon()
-        return QIcon(QPixmap.fromImage(img.scaled(96, 96, Qt.AspectRatioMode.KeepAspectRatio,
-                                                  Qt.TransformationMode.SmoothTransformation)))
 
     def _photo_label(self, path: Path) -> str:
         parts = [path.name]

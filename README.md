@@ -108,7 +108,8 @@ Mehrere gemeinsame Ordner ergänzen sich.
 | Zoomen im Feld | Mausrad über dem Foto |
 | Ausschnitt zurücksetzen | Doppelklick auf das Foto (oder Taste `0`) |
 | Zwei Fotos tauschen (Layout bleibt) | **⇄**-Knopf auf dem Foto (erscheint beim Überfahren) auf ein anderes Foto ziehen, oder **Strg**+Ziehen, oder Rechtsklick → „Mit anderem Feld tauschen …“ und dann das Ziel anklicken |
-| Foto durch ein ähnliches ersetzen | Rechtsklick → „Ersetzen durch ähnliches Foto“ (andere Fotos derselben Serie oder vom selben Moment aus dem Fotopool) |
+| Zuschneiden | Rechtsklick → **„Zuschneiden …“** (Taste `Z`): Rahmen über dem ganzen Foto verschieben, an den Ecken ziehen oder neu aufziehen. Mit **„Seitenverhältnis des Feldes beibehalten“** passt das Foto genau in sein Feld, der Rest der Collage bleibt; ohne Häkchen ist jede Form möglich und die Collage wird neu angeordnet (Strg+Z: zurück). Das Original bleibt unverändert; Rechtsklick → „Zuschnitt aufheben“ zeigt wieder das ganze Foto |
+| Foto durch ein ähnliches ersetzen | Rechtsklick → „Ersetzen durch ähnliches Foto …“ (andere Fotos derselben Serie oder vom selben Moment aus dem Fotopool): ein Fenster zeigt sie groß nebeneinander, darüber das jetzige zum Vergleich; Größe per Regler oder Strg+Mausrad, Leertaste = Großansicht, Doppelklick/Enter = einsetzen |
 | Fotos frei anordnen | **Freiform** (Taste `F`): Foto ziehen = verschieben, Ecken = Größe (Umschalt: Seitenverhältnis frei), Punkt oben = drehen (rastet bei 0°/15°-Schritten ein, Umschalt: frei). So bearbeitete Fotos behalten ihren Platz beim Neu-Würfeln |
 | Nach vorne / hinten | Rechtsklick → „Ganz nach vorne / hinten“ (Strg+] / Strg+[) |
 | Fotos hinzufügen | aus dem Fotopool auf die Collage ziehen (auch mehrere markierte) |

@@ -37,6 +37,7 @@ class Project:
     crops: dict[Path, Crop] = field(default_factory=dict)
     captions: dict[Path, str] = field(default_factory=dict)  # polaroid captions
     adjusts: dict[Path, Adjust] = field(default_factory=dict)  # corrections per photo
+    trims: dict[Path, tuple[float, float, float, float]] = field(default_factory=dict)  # "Zuschneiden": (x0, y0, x1, y1), 0..1
     locked: set[Path] = field(default_factory=set)  # photos whose cell keeps its place
     layout_kind: str = "auto"
     layout_label: str = ""
@@ -100,6 +101,7 @@ class Project:
             self.crops.pop(p, None)
             self.captions.pop(p, None)
             self.adjusts.pop(p, None)
+            self.trims.pop(p, None)
         self.cells = [c for c in self.cells if c.path not in gone]
 
     def unused_photos(self) -> list[Path]:
@@ -129,6 +131,8 @@ class Project:
     # ------------------------------------------------------------ layout
     def layout_request(self, infos: dict[Path, PhotoInfo], faces: dict[Path, list] | None = None) -> tuple[LayoutRequest, list[Path]]:
         paths = [p for p in self.active_photos() if p in infos]
+        infos = {p: self.trimmed(infos[p]) for p in paths}
+        faces = {p: self.trimmed_faces(p, faces.get(p)) for p in paths} if faces else faces
         focus_idx = {i for i, p in enumerate(paths) if p in self.focus}
         req = LayoutRequest(
             aspects=[infos[p].aspect for p in paths],
@@ -169,15 +173,54 @@ class Project:
 
     def crop_for(self, path: Path, cell_aspect: float, info: PhotoInfo | None, faces: list | None = None) -> Crop:
         """The crop actually shown: the one set by hand, else the smart crop around
-        the faces (if enabled), else centred."""
+        the faces (if enabled), else centred. ``info`` and ``faces`` are those of the
+        whole photo; the crop refers to the trimmed section, if there is one."""
         crop = self.crops.get(path)
         if crop is not None:
             return crop
+        faces = self.trimmed_faces(path, faces)
         if not faces or info is None or not self.style.smart_crop:
             return Crop()
         from .faces import auto_crop
 
+        info = self.trimmed(info)
         return auto_crop(info.width, info.height, cell_aspect, faces)
+
+    # ------------------------------------------------------------ trimming ("Zuschneiden")
+    def trimmed(self, info: PhotoInfo) -> PhotoInfo:
+        """The info the collage works with: the trimmed section of the photo, if any."""
+        return info.trimmed(self.trims.get(info.path))
+
+    def trimmed_faces(self, path: Path, faces: list | None) -> list | None:
+        """Face boxes relative to the trimmed section (faces cut off are dropped)."""
+        trim = self.trims.get(path)
+        if trim is None or not faces:
+            return faces
+        x0, y0, x1, y1 = trim
+        w, h = x1 - x0, y1 - y0
+        out = []
+        for f in faces:
+            fx, fy, fw, fh, *rest = f
+            cx, cy = fx + fw / 2, fy + fh / 2
+            if x0 <= cx <= x1 and y0 <= cy <= y1:  # the face is (mostly) in the section
+                out.append([(fx - x0) / w, (fy - y0) / h, fw / w, fh / h, *rest])
+        return out
+
+    def set_trim(self, path: Path, trim: tuple[float, float, float, float] | None) -> None:
+        """Trim a photo to (x0, y0, x1, y1) (0..1), None: the whole photo again.
+        The crop set by hand belonged to the old section: it goes."""
+        if trim is not None:
+            x0, y0, x1, y1 = (min(1.0, max(0.0, v)) for v in trim)
+            if x1 - x0 < 0.02 or y1 - y0 < 0.02:
+                return
+            trim = (round(x0, 5), round(y0, 5), round(x1, 5), round(y1, 5))
+            if trim == (0.0, 0.0, 1.0, 1.0):
+                trim = None
+        if trim is None:
+            self.trims.pop(path, None)
+        else:
+            self.trims[path] = trim
+        self.crops.pop(path, None)
 
     def geometry_key(self) -> list:
         """What the cell positions depend on besides the photos: page size, zones,
@@ -202,6 +245,7 @@ class Project:
         for c in self.cells:
             info = infos.get(c.path)
             if info is not None:
+                info = self.trimmed(info)
                 zoom = self.crops[c.path].zoom if c.path in self.crops else 1.0  # smart crops never zoom
                 out.append(cell_dpi(info.width, info.height, c.rect, self.style.border_mm, zoom, frame=self.frame))
         return out
@@ -234,7 +278,7 @@ class Project:
         """Translate the project into arguments for :func:`render.render`
         (with smart crops for cells whose crop was not set by hand)."""
         cells = [c for c in self.cells if c.path in infos]
-        photos = [infos[c.path] for c in cells]
+        photos = [self.trimmed(infos[c.path]) for c in cells]
         layout = Layout(
             "custom",
             [Cell(c.rect, i, c.angle, self.captions.get(c.path, ""), self.adjust_for(c.path) or Adjust())
@@ -321,6 +365,7 @@ class Project:
         self.crops = {m(p): c for p, c in self.crops.items()}
         self.captions = {m(p): t for p, t in self.captions.items()}
         self.adjusts = {m(p): a for p, a in self.adjusts.items()}
+        self.trims = {m(p): t for p, t in self.trims.items()}
         for c in self.cells:
             c.path = m(c.path)
 
@@ -347,6 +392,7 @@ class Project:
             "crops": {rel(p): [c.zoom, c.cx, c.cy] for p, c in self.crops.items()},
             "captions": {rel(p): t for p, t in self.captions.items() if t},
             "adjusts": {rel(p): a.to_dict() for p, a in self.adjusts.items() if not a.neutral},
+            "trims": {rel(p): list(t) for p, t in self.trims.items()},
             "layout": {
                 "kind": self.layout_kind,
                 "label": self.layout_label,
@@ -393,6 +439,7 @@ class Project:
             crops={ab(k): Crop(*v) for k, v in d.get("crops", {}).items()},
             captions={ab(k): str(v) for k, v in d.get("captions", {}).items()},
             adjusts={ab(k): Adjust.from_dict(v) for k, v in d.get("adjusts", {}).items()},
+            trims={ab(k): tuple(float(x) for x in v) for k, v in d.get("trims", {}).items() if len(v) == 4},
             layout_kind=lay.get("kind", "auto"),
             layout_label=lay.get("label", ""),
             seed=int(lay.get("seed", 0)),
