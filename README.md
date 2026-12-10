@@ -116,7 +116,7 @@ Mehrere gemeinsame Ordner ergänzen sich.
 | Foto aus der Collage nehmen | **×** auf dem Foto, Taste Entf, oder mit Strg zurück in den Fotopool ziehen |
 | In die Collage / heraus | Doppelklick im Fotopool |
 | Fotos größer sehen | Regler **Größe** über dem Fotopool (oder Strg+Mausrad im Pool), dazu die Pool-Leiste breiter ziehen |
-| Großansicht | Foto im Pool anklicken, **Leertaste** (oder Rechtsklick → „Groß anzeigen“): Pfeiltasten oder Mausrad blättern, Enter = in die Collage / heraus, **Strg+Enter** = statt des in der Collage markierten Fotos einsetzen (z. B. wenn jemand die Augen zu hat), Leertaste/Esc schließt. Im Fenster „Beste Fotos“ genauso: Enter = in den Fotopool, F = Favorit |
+| Großansicht | Foto im Pool anklicken, **Leertaste** (oder Rechtsklick → „Groß anzeigen“): Pfeiltasten oder Mausrad blättern, Enter = in die Collage / heraus, **Strg+Enter** = statt des in der Collage markierten Fotos einsetzen (z. B. wenn jemand die Augen zu hat), Leertaste/Esc schließt. In „Beste Fotos“ genauso: Enter = in den Fotopool, F = Favorit |
 | Fotopool aufräumen | **Bearbeiten → Unbenutzte Fotos aus dem Pool entfernen …** oder Rechtsklick in den Fotopool: alle Fotos, die nicht in der Collage sind, verschwinden aus dem Pool (im Kalender: nur diese Seite oder alle Seiten). Die Dateien bleiben, wo sie sind; ein beobachteter Ordner holt sie nicht zurück, neue Fotos kommen weiter dazu. Strg+Z macht es rückgängig |
 | Hauptbild (größtes Feld) | Rechtsklick → „Als Hauptbild markieren“ oder Taste `H` |
 | Feld sperren (bleibt beim Neu-Anordnen stehen) | Rechtsklick → „Feld sperren“ oder Taste `L`; 🔒 im Feld. *Bearbeiten → Alle Sperren aufheben* |
@@ -208,9 +208,18 @@ Fotos im Hintergrund: beim ersten Mal alle, danach nur neue, geänderte und vers
 Ergebnisse und Vorschaubilder liegen im versteckten Ordner `.collagen` der Foto-Freigabe;
 die Fotos selbst werden nie verändert. Einrichtung: [nas/ANLEITUNG.md](nas/ANLEITUNG.md).
 
-- **Datei → Beste Fotos aus dem Fotoarchiv …** (Strg+B): links Jahr → Monat → Ordner (neueste
-  oben, mit Suche), rechts die besten und abwechslungsreichsten Fotos; ziehen, doppelklicken
-  oder „In den Fotopool“
+- **Reiter „Beste Fotos“** in der linken Leiste, neben dem Fotopool (Strg+B wechselt hin und
+  her): oben Jahr → Monat → Ordner (neueste oben, mit Suche), darunter die besten und
+  abwechslungsreichsten Fotos. **Direkt auf die Collage ziehen** – kein zweites Fenster mehr
+  davor; Doppelklick, Enter oder „In den Pool“ legt sie in den Fotopool (beim Ziehen über den
+  Reiter „Fotopool“ öffnet er sich). Fotos, die schon in einer Collage stecken, tragen ein ✓
+  (im Tooltip: auf welchen Kalenderseiten)
+- **Platz auf kleinen Bildschirmen** (1366 × 768): Der Ordnerbaum klappt ein, sobald ein Ordner
+  per Doppelklick oder Enter gewählt ist (der Knopf darüber zeigt ihn und klappt ihn wieder
+  auf); die Filter liegen hinter „Filter ▸“, daneben steht, welche gerade gelten; die
+  Vorschaugröße ist einstellbar (Regler bei den Filtern, Strg+Mausrad). **F9** blendet die
+  rechte Leiste „Einstellungen“ aus und ein – beim Aussuchen bekommt die Collage so die ganze
+  Breite. Leistenbreiten und die ausgeblendete Leiste merkt sich Collagen
 - **Monat oder Jahr** anklicken: die besten Fotos aus allen Ordnern zusammen, über die Tage
   verteilt (nicht zehn Fotos von derselben Radtour) – passend zu den Kalenderseiten. Der Monat
   kommt aus dem Ordnernamen (`26-10-24 …`) oder dem Aufnahmedatum

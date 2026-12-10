@@ -47,6 +47,7 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSlider,
     QSpinBox,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -198,6 +199,7 @@ class MainWindow(QMainWindow):
         self.canvas = CanvasView(self.proxies)
         self.pool = PhotoPool(self.proxies)
         self.page_bar = PageBar(self.thumbs)
+        self._archive_panel = None  # tab "Beste Fotos", once an archive is open
         self._build_ui()
         self._build_menus()
         self._connect()
@@ -209,7 +211,14 @@ class MainWindow(QMainWindow):
         if geo:
             self.restoreGeometry(geo)
         else:
-            self.resize(1400, 900)
+            screen = self.screen().availableGeometry() if self.screen() is not None else None
+            if screen is not None and (screen.width() < 1400 or screen.height() < 900):
+                self.resize(screen.width(), screen.height())  # small screen (1366 × 768): all of it
+            else:
+                self.resize(1400, 900)
+        state = self.settings.value("windowState")
+        if state:
+            self.restoreState(state)  # widths of the side bars, settings bar shown or not
         self._update_title()
 
     # ================================================================ UI
@@ -286,11 +295,39 @@ class MainWindow(QMainWindow):
         )
         self.pool_hint.setWordWrap(True)
         pl.addWidget(self.pool_hint)
-        dock_l = QDockWidget("Fotopool", self)
+        # the left side bar: the pool, or the best photos of the archive on the NAS –
+        # from both straight onto the collage, no second window in the way
+        self.photo_tabs = QTabWidget()
+        self.photo_tabs.setDocumentMode(True)
+        self.pool_tab = pool_box
+        self.photo_tabs.addTab(pool_box, "Fotopool")
+        self.archive_tab = QWidget()
+        al = QVBoxLayout(self.archive_tab)
+        al.setContentsMargins(0, 0, 0, 0)
+        self.archive_hint = QWidget()
+        hl = QVBoxLayout(self.archive_hint)
+        msg = QLabel("Hier erscheinen die besten Fotos aus dem Fotoarchiv auf dem NAS – nach Jahr, Monat oder "
+                     "Ordner, mit KI-Note, Gesichtern und Suche. Von hier direkt auf die Collage ziehen.")
+        msg.setWordWrap(True)
+        hl.addWidget(msg)
+        choose = QPushButton("Fotoarchiv wählen …")
+        choose.clicked.connect(self.archive_browser)
+        hl.addWidget(choose)
+        hl.addStretch(1)
+        al.addWidget(self.archive_hint)
+        self.photo_tabs.addTab(self.archive_tab, "Beste Fotos")
+        self.photo_tabs.setTabToolTip(0, "Die Fotos des Projekts (Strg+B wechselt)")
+        self.photo_tabs.setTabToolTip(1, "Beste Fotos aus dem Fotoarchiv auf dem NAS (Strg+B wechselt)")
+        bar = self.photo_tabs.tabBar()
+        bar.setChangeCurrentOnDrag(True)  # dragging over a tab opens it: from the best photos into the pool
+        bar.setAcceptDrops(True)
+        self.photo_tabs.currentChanged.connect(self._on_photo_tab)
+        dock_l = QDockWidget("Fotos", self)
         self.pool_dock = dock_l
         dock_l.setObjectName("pool")
-        dock_l.setWidget(pool_box)
-        dock_l.setFeatures(QDockWidget.DockWidgetFeature.DockWidgetMovable)
+        dock_l.setWidget(self.photo_tabs)
+        dock_l.setTitleBarWidget(QWidget())  # the tabs say what it is; the height is for the photos
+        dock_l.setFeatures(QDockWidget.DockWidgetFeature.NoDockWidgetFeatures)
         self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, dock_l)
         dock_l.setMinimumWidth(290)
 
@@ -505,8 +542,10 @@ class MainWindow(QMainWindow):
         dock_r = QDockWidget("Einstellungen", self)
         dock_r.setObjectName("settings")
         dock_r.setWidget(scroll)
-        dock_r.setFeatures(QDockWidget.DockWidgetFeature.DockWidgetMovable)
+        dock_r.setFeatures(QDockWidget.DockWidgetFeature.DockWidgetMovable
+                           | QDockWidget.DockWidgetFeature.DockWidgetClosable)
         dock_r.setMinimumWidth(330)
+        self.settings_dock = dock_r
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, dock_r)
 
         self.status_zoom = QPushButton("ganze Seite")
@@ -534,7 +573,7 @@ class MainWindow(QMainWindow):
         act(m, "Ordner öffnen …", self.open_folder_dialog, "Ctrl+O")
         act(m, "Weiteren Ordner hinzufügen …", self.add_folder_dialog, "Ctrl+Shift+I")
         act(m, "Fotos hinzufügen …", self.add_photos_dialog, "Ctrl+I")
-        act(m, "Beste Fotos aus dem Fotoarchiv …", self.archive_browser, "Ctrl+B")
+        act(m, "Beste Fotos aus dem Fotoarchiv (Fotopool ↔ Beste Fotos)", self.archive_browser, "Ctrl+B")
         m.addSeparator()
         act(m, "Projekt öffnen …", self.open_project_dialog, "Ctrl+Shift+O")
         act(m, "Projekt speichern", self.save_project, QKeySequence.StandardKey.Save)
@@ -580,6 +619,13 @@ class MainWindow(QMainWindow):
             a.toggled.connect(chk.setChecked)
             chk.toggled.connect(a.setChecked)
             m.addAction(a)
+        m.addSeparator()
+        a = self.settings_dock.toggleViewAction()
+        a.setText("Einstellungen (rechte Leiste)")
+        a.setShortcut(QKeySequence("F9"))
+        a.setToolTip("Ausblenden, wenn die Collage mehr Platz braucht – z. B. beim Aussuchen der Fotos")
+        m.addAction(a)
+        act(m, "Fotopool ↔ Beste Fotos", self.archive_browser)
         m.addSeparator()
         act(m, "Ganze Seite", lambda: self.canvas.set_zoom(None), "Ctrl+0")
         act(m, "100 % (Druckgröße)", lambda: self.canvas.set_zoom(1.0), "Ctrl+1")
@@ -1418,19 +1464,43 @@ class MainWindow(QMainWindow):
         return root
 
     def archive_browser(self) -> None:
-        from .archiveui import ArchiveBrowser
-        from ..core.archive import open_archive
-
-        root = self._archive_root() or self._ask_archive_root()
+        """Strg+B: the tab "Beste Fotos" in the left side bar (opening the archive
+        the first time); pressed there, back to the pool."""
+        panel = self._archive_panel
+        if self.photo_tabs.currentWidget() is self.archive_tab and panel is not None:
+            self.photo_tabs.setCurrentWidget(self.pool_tab)
+            self.pool.setFocus()
+            return
+        root = self._archive_root()
+        if root is None and panel is not None:
+            root = panel.archive.root
+        root = root or self._ask_archive_root()
         if root is None:
             return
-        browser = getattr(self, "_browser", None)
-        if browser is not None and browser.archive.root == root:
-            browser.reload(force=True)
-            browser.show()
-            browser.raise_()
-            browser.activateWindow()
+        if panel is None or panel.archive.root != root:
+            if not self._open_archive(root):
+                return
+        self._show_archive_tab()
+
+    def _show_archive_tab(self) -> None:
+        self.pool_dock.show()
+        self.photo_tabs.setCurrentWidget(self.archive_tab)
+        panel = self._archive_panel
+        if panel is not None:
+            (panel.tree if panel.tree_box.isVisible() else panel.grid).setFocus()
+
+    def _on_photo_tab(self, _index: int) -> None:
+        """The tab "Beste Fotos" opened by hand: open the archive known already."""
+        if self.photo_tabs.currentWidget() is not self.archive_tab or self._archive_panel is not None:
             return
+        root = self._archive_root()
+        if root is not None:
+            self._open_archive(root)
+
+    def _open_archive(self, root: Path) -> bool:
+        from .archiveui import ArchivePanel
+        from ..core.archive import open_archive
+
         try:
             self.setCursor(Qt.CursorShape.WaitCursor)
             try:
@@ -1439,15 +1509,40 @@ class MainWindow(QMainWindow):
                 self.unsetCursor()
         except Exception as exc:  # noqa: BLE001
             QMessageBox.warning(self, "Fotoarchiv", f"Das Fotoarchiv konnte nicht gelesen werden:\n{exc}")
-            return
+            return False
         self.settings.setValue("archiveRoot", str(root))
-        if browser is not None:
-            browser.close()
-            browser.deleteLater()
-        self._browser = ArchiveBrowser(archive, self)
-        self._browser.addRequested.connect(self._add_from_archive)
-        self._browser.openFolderRequested.connect(self._on_files_dropped_folder)
-        self._browser.show()
+        old = self._archive_panel
+        if old is not None:
+            old.shutdown()
+            old.setParent(None)
+            old.deleteLater()
+        self.archive_hint.hide()
+        thumb = int(self.settings.value("archiveThumb", 0) or 0)
+        panel = ArchivePanel(archive, self.archive_tab, **({"thumb": thumb} if thumb else {}))
+        panel.addRequested.connect(self._add_from_archive)
+        panel.openFolderRequested.connect(self._on_files_dropped_folder)
+        panel.thumbSizeChanged.connect(lambda v: self.settings.setValue("archiveThumb", v))
+        self.archive_tab.layout().addWidget(panel)
+        panel.show()
+        self._archive_panel = panel
+        self._update_archive_marks()
+        if self.pool_dock.width() < 340:  # two columns of previews
+            self.resizeDocks([self.pool_dock], [360], Qt.Orientation.Horizontal)
+        return True
+
+    def _update_archive_marks(self) -> None:
+        """Tell the tab "Beste Fotos" which photos are in a collage already."""
+        panel = self._archive_panel
+        if panel is None:
+            return
+        cal = self.calendar
+        marks: dict[Path, str] = {}
+        if cal is not None:
+            for path, pages in cal.used_on().items():
+                marks[path] = ", ".join(SHORT_NAMES[i] for i in sorted(set(pages)))
+        for path in self.project.active_photos():
+            marks.setdefault(path, "")
+        panel.set_used(marks)
 
     def _add_from_archive(self, paths: list[Path]) -> None:
         missing = [p for p in paths if not p.exists()]
@@ -1458,6 +1553,10 @@ class MainWindow(QMainWindow):
                 "bringt das in Ordnung.", 8000)
         if paths:
             self._import(paths, use=False)
+            if self.photo_tabs.currentWidget() is not self.pool_tab:
+                self.statusBar().showMessage(
+                    f"{len(paths)} {'Foto' if len(paths) == 1 else 'Fotos'} in den Fotopool gelegt "
+                    "(Strg+B zeigt den Fotopool)", 5000)
 
     def _on_files_dropped_folder(self, folder: Path) -> None:
         """"Ganzen Ordner öffnen" in the archive window: like dropping the folder."""
@@ -1780,6 +1879,7 @@ class MainWindow(QMainWindow):
         cal = self.calendar
         if cal is None:
             self.pool.set_elsewhere({})
+            self._update_archive_marks()
             return
         marks = {}
         for path, pages in cal.used_on().items():
@@ -1787,6 +1887,7 @@ class MainWindow(QMainWindow):
             if other:
                 marks[path] = ", ".join(other)
         self.pool.set_elsewhere(marks)
+        self._update_archive_marks()
 
     def _scores(self) -> dict:
         return {p: q.score for p, q in self.ratings.items()}
@@ -2691,6 +2792,7 @@ class MainWindow(QMainWindow):
         if not on:
             self.page_warn.hide()
             self.pool_dock.setWindowTitle("Fotopool")
+            self.photo_tabs.setTabText(0, "Fotopool")
             self.export_btn.setText("Exportieren …")
             self.empty_hint.setText(
                 "<h2>Fotos hierher ziehen</h2>"
@@ -2702,6 +2804,7 @@ class MainWindow(QMainWindow):
         name = PAGE_NAMES[cal.current]
         self.page_label.setText(f"<b>{name}</b> ({cal.current + 1}/{PAGE_COUNT})")
         self.pool_dock.setWindowTitle(f"Fotopool – {name}")
+        self.photo_tabs.setTabText(0, f"Fotopool – {SHORT_NAMES[cal.current]}")
         self.export_btn.setText(f"Seite „{name}“ exportieren …")
         self.chk_dupes.blockSignals(True)
         self.chk_dupes.setChecked(cal.check_duplicates)
@@ -2966,5 +3069,8 @@ class MainWindow(QMainWindow):
         self.clear_recovery()
         self._autosave_timer.stop()
         self.settings.setValue("geometry", self.saveGeometry())
+        self.settings.setValue("windowState", self.saveState())
+        if self._archive_panel is not None:
+            self._archive_panel.shutdown()
         self.proxies.shutdown()
         event.accept()

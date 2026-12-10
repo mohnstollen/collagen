@@ -1,7 +1,7 @@
-"""Window "Beste Fotos": browse the photo archive analysed on the NAS by year,
-month or folder, best and most varied photos first, filter by AI grade and
-category, search for what is on the photos ("Trabi"), and take photos into the
-collage."""
+"""Tab "Beste Fotos" of the left side bar: browse the photo archive analysed on
+the NAS by year, month or folder, best and most varied photos first, filter by
+AI grade and category, search for what is on the photos ("Trabi"), and drag
+photos straight onto the collage."""
 
 from __future__ import annotations
 
@@ -9,14 +9,14 @@ import html
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import QMimeData, QObject, QRunnable, QSize, Qt, QThreadPool, QTimer, QUrl, Signal
-from PySide6.QtGui import QIcon, QImage, QImageReader, QKeySequence, QPixmap, QShortcut
+from PySide6.QtCore import QEvent, QMimeData, QObject, QRunnable, QSize, Qt, QThreadPool, QTimer, QUrl, Signal
+from PySide6.QtGui import QIcon, QImage, QImageReader, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
     QCheckBox,
     QComboBox,
-    QDialog,
+    QFormLayout,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QProgressDialog,
     QPushButton,
+    QSizePolicy,
     QSlider,
     QSpinBox,
     QSplitter,
@@ -39,7 +40,8 @@ from PySide6.QtWidgets import (
 from ..core import places, search
 from ..core.archive import FACE_FILTERS, MONTHS, SHAPE_FILTERS, Archive, Choice, Entry, face_kinds
 
-THUMB = 220
+THUMB = 220  # edge of the loaded previews = largest shown size
+THUMB_MIN, THUMB_DEFAULT = 100, 140
 ROLE_REL = Qt.ItemDataRole.UserRole
 ROLE_FOLDER = Qt.ItemDataRole.UserRole + 1  # folder path (folder items only)
 ROLE_SCOPE = Qt.ItemDataRole.UserRole + 2  # key: "f:<folder>", "m:2026-10", "y:2026"
@@ -76,20 +78,66 @@ class _ThumbJob(QRunnable):
 
 
 class PhotoGrid(QListWidget):
-    """Previews; dragging gives the original files (to the pool or the collage)."""
+    """Previews; dragging gives the original files (to the pool or the collage).
 
-    def __init__(self, archive: Archive, parent=None):
+    Its own keys (space, F, H, S, O, Enter) only count while the grid has the
+    focus: in the main window F and H also mean something for the collage."""
+
+    keyAction = Signal(str)
+    thumbSizeChanged = Signal(int)  # Ctrl+wheel
+    KEYS = {Qt.Key.Key_Space: "preview", Qt.Key.Key_F: "favourite", Qt.Key.Key_H: "hide",
+            Qt.Key.Key_S: "similar", Qt.Key.Key_O: "shape", Qt.Key.Key_Return: "add", Qt.Key.Key_Enter: "add"}
+
+    def __init__(self, archive: Archive, parent=None, thumb: int = THUMB_DEFAULT):
         super().__init__(parent)
         self.archive = archive
         self.setViewMode(QListWidget.ViewMode.IconMode)
-        self.setIconSize(QSize(THUMB, THUMB))
-        self.setGridSize(QSize(THUMB + 16, THUMB + 54))
         self.setResizeMode(QListWidget.ResizeMode.Adjust)
         self.setMovement(QListWidget.Movement.Static)
         self.setWordWrap(True)
         self.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.setDragEnabled(True)
         self.setDragDropMode(QAbstractItemView.DragDropMode.DragOnly)
+        self.thumb = 0
+        self.set_thumb_size(thumb)
+
+    def set_thumb_size(self, size: int) -> None:
+        size = max(THUMB_MIN, min(THUMB, int(size)))
+        if size == self.thumb:
+            return
+        self.thumb = size
+        self.setIconSize(QSize(size, size))
+        self.setGridSize(QSize(size + 16, size + 54))
+        for i in range(self.count()):
+            self.item(i).setSizeHint(self.item_size())
+
+    def item_size(self) -> QSize:
+        return QSize(self.thumb + 12, self.thumb + 50)  # room for two lines under every photo
+
+    def wheelEvent(self, event) -> None:
+        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:  # Ctrl+wheel: preview size
+            self.set_thumb_size(self.thumb + (20 if event.angleDelta().y() > 0 else -20))
+            self.thumbSizeChanged.emit(self.thumb)
+            event.accept()
+            return
+        super().wheelEvent(event)
+
+    def _own_key(self, event) -> str | None:
+        mods = event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier
+        return self.KEYS.get(event.key()) if mods == Qt.KeyboardModifier.NoModifier else None
+
+    def event(self, event) -> bool:
+        if event.type() == QEvent.Type.ShortcutOverride and self._own_key(event):
+            event.accept()  # the grid's key, not the main window's shortcut
+            return True
+        return super().event(event)
+
+    def keyPressEvent(self, event) -> None:
+        action = self._own_key(event)
+        if action:
+            self.keyAction.emit(action)
+            return
+        super().keyPressEvent(event)
 
     def mimeData(self, items):
         md = QMimeData()
@@ -100,18 +148,19 @@ class PhotoGrid(QListWidget):
         return [it.data(ROLE_REL) for it in self.selectedItems()]
 
 
-class ArchiveBrowser(QDialog):
-    """Non-modal window; ``addRequested(paths)`` puts photos into the pool,
+class ArchivePanel(QWidget):
+    """The "Beste Fotos" tab of the left side bar, narrow enough for a small
+    screen: the tree of years, months and folders folds away, the filters too.
+    ``addRequested(paths)`` puts photos into the pool,
     ``openFolderRequested(path)`` opens a whole folder."""
 
     addRequested = Signal(list)
     openFolderRequested = Signal(object)
+    thumbSizeChanged = Signal(int)
 
-    def __init__(self, archive: Archive, parent=None, count: int = 12):
+    def __init__(self, archive: Archive, parent=None, count: int = 12, thumb: int = THUMB_DEFAULT):
         super().__init__(parent)
         self.archive = archive
-        self.setWindowTitle(f"Beste Fotos – {archive.root}")
-        self.resize(1240, 780)
         self._thumbs: dict[str, QImage] = {}
         self._items: dict[str, QListWidgetItem] = {}
         self._pending: set[str] = set()
@@ -129,6 +178,9 @@ class ArchiveBrowser(QDialog):
         self._search_problem = ""
         self._download: _Download | None = None
         self._choice: Choice | None = None
+        self._used: dict[str, str] = {}  # rel -> where it is used already ("" = in this collage)
+        self._generation = -1  # archive state shown
+        self._scope_text = ""
         self._pool = QThreadPool(self)
         self._pool.setMaxThreadCount(4)  # reading over the network: a few at a time
         self._loaded = _Loaded(self)
@@ -142,25 +194,35 @@ class ArchiveBrowser(QDialog):
         self._placeholder.fill(Qt.GlobalColor.lightGray)
 
         lay = QVBoxLayout(self)
+        lay.setContentsMargins(4, 4, 4, 4)
+        lay.setSpacing(4)
+
+        # where: year, month or folder – the button shows it and folds the tree
         top = QHBoxLayout()
-        self.state = QLabel()
-        self.state.setWordWrap(True)
-        top.addWidget(self.state, 1)
-        self.refresh_btn = QPushButton("Aktualisieren")
+        self.scope_btn = QToolButton()
+        self.scope_btn.setCheckable(True)
+        self.scope_btn.setChecked(True)
+        self.scope_btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.scope_btn.setToolTip("Jahr, Monat oder Ordner wählen. Der Baum klappt ein, damit die Fotos Platz haben: "
+                                  "Doppelklick oder Enter auf einen Eintrag wählt ihn und klappt ein.")
+        self.scope_btn.toggled.connect(self._show_tree)
+        top.addWidget(self.scope_btn, 1)
+        self.refresh_btn = QToolButton()
+        self.refresh_btn.setText("⟳")
         self.refresh_btn.setToolTip("Neuen Stand der Analyse vom NAS holen")
         self.refresh_btn.clicked.connect(lambda: self.reload(force=True))
         top.addWidget(self.refresh_btn)
         lay.addLayout(top)
 
-        split = QSplitter()
-        left = QWidget()
-        ll = QVBoxLayout(left)
-        ll.setContentsMargins(0, 0, 0, 0)
+        self.tree_box = QWidget()
+        tl = QVBoxLayout(self.tree_box)
+        tl.setContentsMargins(0, 0, 0, 0)
+        tl.setSpacing(3)
         self.filter = QLineEdit()
-        self.filter.setPlaceholderText("Ordner suchen, z. B. Radtour, Oktober oder 26-07")
+        self.filter.setPlaceholderText("Ordner suchen, z. B. Radtour, Oktober, 26-07")
         self.filter.setClearButtonEnabled(True)
         self.filter.textChanged.connect(self._apply_filter)
-        ll.addWidget(self.filter)
+        tl.addWidget(self.filter)
         self.tree = QTreeWidget()
         self.tree.setHeaderLabels(["Jahr / Monat / Ordner", "Fotos"])
         self.tree.headerItem().setToolTip(1, "Anzahl der analysierten Fotos")
@@ -169,15 +231,18 @@ class ArchiveBrowser(QDialog):
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         self.tree.currentItemChanged.connect(lambda cur, _prev: self._show_scope(cur))
-        ll.addWidget(self.tree)
-        split.addWidget(left)
+        self.tree.itemDoubleClicked.connect(lambda _it, _c: self.fold_tree())
+        self.tree.installEventFilter(self)  # Enter / Esc: chosen, fold the tree
+        tl.addWidget(self.tree, 1)
+        self.state = QLabel()
+        self.state.setWordWrap(True)
+        self.state.setStyleSheet("color: palette(placeholder-text); font-size: 9pt")
+        tl.addWidget(self.state)
 
-        right = QWidget()
-        rl = QVBoxLayout(right)
+        body = QWidget()
+        rl = QVBoxLayout(body)
         rl.setContentsMargins(0, 0, 0, 0)
-        self.title = QLabel()
-        self.title.setStyleSheet("font-weight: bold")
-        rl.addWidget(self.title)
+        rl.setSpacing(4)
         bar = QHBoxLayout()  # free-text search in what the AI saw on the photos
         self.example_label = QLabel()
         self.example_label.setStyleSheet("font-weight: bold")
@@ -191,11 +256,11 @@ class ArchiveBrowser(QDialog):
         self.example_label.hide()
         self.example_clear.hide()
         self.search = QLineEdit()
-        self.search.setPlaceholderText("Im Bild suchen, z. B. Trabi, Kuchen, Sonnenuntergang am See …")
+        self.search.setPlaceholderText("Im Bild suchen: Trabi, Kuchen, Dresden …")
         self.search.setClearButtonEnabled(True)
         self.search.setToolTip("Sucht nach dem, was auf den Fotos zu sehen ist (Deutsch oder Englisch, ein Wort "
                                "oder ein kurzer Satz) – im gewählten Ordner, Monat oder Jahr. Die passendsten "
-                               "Fotos stehen vorne; die Filter darunter gelten weiter.\n"
+                               "Fotos stehen vorne; die Filter gelten weiter.\n"
                                "Seltene Wörter und Spitznamen kennt das Modell kaum – dann beschreiben: "
                                "„Trabant Auto“ oder „altes DDR-Auto“ statt „Trabi“.\n"
                                "Ortsnamen suchen nach dem Aufnahmeort (aus den GPS-Daten): „Dresden“, „Sachsen“, "
@@ -207,134 +272,175 @@ class ArchiveBrowser(QDialog):
         self.search.textChanged.connect(lambda _t: self._search_timer.start())
         self.search.returnPressed.connect(self._search_now)
         bar.addWidget(self.search, 1)
-        bar.addWidget(QLabel("Treffer"))
-        self.strict = QComboBox()
-        for lv in search.LEVELS:
-            self.strict.addItem(lv.label.split(" – ")[0], lv.key)
-            self.strict.setItemData(self.strict.count() - 1, lv.label, Qt.ItemDataRole.ToolTipRole)
-        self.strict.setCurrentIndex(self.strict.findData(search.DEFAULT_LEVEL))
-        self.strict.setToolTip("Wie sicher ein Foto passen muss. Bei „Normal“ und „Eng“ muss ein Foto außerdem "
-                               "fast so gut passen wie die besten Treffer – sucht man „Mercedes“ zwischen lauter "
-                               "Autos, passt jedes Auto ein bisschen.")
-        self.strict.currentIndexChanged.connect(lambda _i: self._fill() if self._searching() else None)
-        bar.addWidget(self.strict)
+        rl.addLayout(bar)
         self.search_dl = QPushButton(f"Suchmodell laden ({search.DOWNLOAD_SIZE / 1e6:.0f} MB)")
         self.search_dl.setToolTip("Einmalig: das mehrsprachige Sprachmodell für die Suche (Apache-2.0) "
                                   "aus dem Internet laden")
         self.search_dl.clicked.connect(self._download_model)
         self.search_dl.hide()
-        bar.addWidget(self.search_dl)
-        rl.addLayout(bar)
+        rl.addWidget(self.search_dl)
+
+        # filters: folded away, a line says which ones are in effect
         bar = QHBoxLayout()
-        bar.addWidget(QLabel("Beste zeigen"))
+        self.filter_btn = QToolButton()
+        self.filter_btn.setText("Filter")
+        self.filter_btn.setCheckable(True)
+        self.filter_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.filter_btn.setArrowType(Qt.ArrowType.RightArrow)
+        self.filter_btn.setAutoRaise(True)
+        self.filter_btn.setToolTip("Filter zeigen: Anzahl, KI-Note, Kategorie, Gesichter, Format …")
+        self.filter_btn.toggled.connect(self._show_filters)
+        bar.addWidget(self.filter_btn)
+        self.filter_info = QLabel()
+        self.filter_info.setStyleSheet("color: palette(placeholder-text)")
+        self.filter_info.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        bar.addWidget(self.filter_info, 1)
+        rl.addLayout(bar)
+
+        self.filter_box = QWidget()
+        form = QFormLayout(self.filter_box)
+        form.setContentsMargins(4, 0, 0, 0)
+        form.setVerticalSpacing(3)
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         self.count = QSpinBox()
         self.count.setRange(3, 200)
         self.count.setValue(count)
         self.count.setToolTip("Wie viele der besten Fotos höchstens angezeigt werden")
         self.count.valueChanged.connect(lambda _v: self._fill())
-        bar.addWidget(self.count)
-        bar.addSpacing(12)
-        bar.addWidget(QLabel("KI-Note ab"))
+        form.addRow("Beste zeigen", self.count)
+        row = QHBoxLayout()
         self.grade = QSlider(Qt.Orientation.Horizontal)
         self.grade.setRange(GRADE_OFF, 80)
         self.grade.setValue(GRADE_OFF)
         self.grade.setTracking(False)  # filter on release; the label follows while dragging
-        self.grade.setFixedWidth(150)
         self.grade.setToolTip("Nur Fotos, die die KI mindestens so gut bewertet (1–10, über alle Ordner "
                               "vergleichbar). Ganz links: alle Fotos.")
         self.grade.sliderMoved.connect(self._show_grade)
         self.grade.valueChanged.connect(lambda v: (self._show_grade(v), self._fill()))
-        bar.addWidget(self.grade)
+        row.addWidget(self.grade, 1)
         self.grade_label = QLabel()
         self.grade_label.setMinimumWidth(32)
-        bar.addWidget(self.grade_label)
-        bar.addStretch(1)
-        rl.addLayout(bar)
-        bar = QHBoxLayout()  # second row: what is on the photos
-        self.tag = QComboBox()
-        self.tag.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
-        self.tag.setToolTip("Nur eine Kategorie (von der KI erkannt)")
+        row.addWidget(self.grade_label)
+        form.addRow("KI-Note ab", row)
+
+        def combo(tip: str) -> QComboBox:
+            c = QComboBox()
+            c.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            c.setMinimumContentsLength(8)
+            c.setToolTip(tip)
+            return c
+
+        self.tag = combo("Nur eine Kategorie (von der KI erkannt)")
         self.tag.currentIndexChanged.connect(lambda _i: self._fill())
-        bar.addWidget(self.tag)
-        self.faces = QComboBox()
-        self.faces.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
-        self.faces.setToolTip("Nach Gesichtern filtern (aus der Gesichtserkennung der Analyse). Kleine Gesichter "
-                              "weit im Hintergrund zählen nicht als „mit Gesichtern“.")
+        form.addRow("Kategorie", self.tag)
+        self.faces = combo("Nach Gesichtern filtern (aus der Gesichtserkennung der Analyse). Kleine Gesichter "
+                           "weit im Hintergrund zählen nicht als „mit Gesichtern“.")
         for key, label in FACE_FILTERS:
             self.faces.addItem(label, key)
         self.faces.currentIndexChanged.connect(lambda _i: self._fill())
-        bar.addWidget(self.faces)
+        form.addRow("Gesichter", self.faces)
+        self.shape = combo("Nur Hochformat- oder nur Querformat-Fotos zeigen (Taste O wechselt) – passend zu "
+                           "den Feldern der Collage. Quadratische Fotos zählen zu keinem von beiden.")
+        for key, label in SHAPE_FILTERS:
+            self.shape.addItem(label, key)
+        self.shape.currentIndexChanged.connect(lambda _i: self._fill())
+        form.addRow("Format", self.shape)
+        self.strict = combo("Wie sicher ein Foto zur Suche passen muss. Bei „Normal“ und „Eng“ muss ein Foto "
+                            "außerdem fast so gut passen wie die besten Treffer – sucht man „Mercedes“ zwischen "
+                            "lauter Autos, passt jedes Auto ein bisschen.")
+        for lv in search.LEVELS:
+            self.strict.addItem(lv.label.split(" – ")[0], lv.key)
+            self.strict.setItemData(self.strict.count() - 1, lv.label, Qt.ItemDataRole.ToolTipRole)
+        self.strict.setCurrentIndex(self.strict.findData(search.DEFAULT_LEVEL))
+        self.strict.currentIndexChanged.connect(lambda _i: self._fill() if self._searching() else None)
+        form.addRow("Suchtreffer", self.strict)
+        row = QHBoxLayout()
         self.show_junk = QCheckBox("Screenshots && Co.")
         self.show_junk.setToolTip("Auch Screenshots, Dokumente, Kassenzettel, Fotos von Displays und "
                                   "versehentliche Fotos zeigen")
         self.show_junk.toggled.connect(lambda _v: self._fill())
-        bar.addWidget(self.show_junk)
+        row.addWidget(self.show_junk)
         self.show_hidden = QCheckBox("Ausgeblendete")
         self.show_hidden.setToolTip("Auch selbst ausgeblendete Fotos zeigen")
         self.show_hidden.toggled.connect(lambda _v: self._fill())
-        bar.addWidget(self.show_hidden)
-        self.shape = QComboBox()
-        self.shape.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
-        self.shape.setToolTip("Nur Hochformat- oder nur Querformat-Fotos zeigen (Taste O wechselt) – passend zu "
-                              "den Feldern der Collage. Quadratische Fotos zählen zu keinem von beiden.")
-        for key, label in SHAPE_FILTERS:
-            self.shape.addItem(label, key)
-        self.shape.currentIndexChanged.connect(lambda _i: self._fill())
-        bar.addWidget(self.shape)
-        bar.addStretch(1)
-        rl.addLayout(bar)
+        row.addWidget(self.show_hidden)
+        row.addStretch(1)
+        form.addRow("Auch", row)
+        self.thumb_size = QSlider(Qt.Orientation.Horizontal)
+        self.thumb_size.setRange(THUMB_MIN, THUMB)
+        self.thumb_size.setSingleStep(20)
+        self.thumb_size.setPageStep(40)
+        self.thumb_size.setToolTip("Größe der Vorschaubilder (auch Strg+Mausrad über den Fotos)")
+        form.addRow("Vorschau", self.thumb_size)
+        self.filter_box.hide()
+        rl.addWidget(self.filter_box)
+
         self.summary = QLabel()
+        self.summary.setWordWrap(True)
         self.summary.setStyleSheet("color: palette(placeholder-text)")
         rl.addWidget(self.summary)
-        self.grid = PhotoGrid(archive)
+        self.grid = PhotoGrid(archive, thumb=thumb)
+        self.grid.setToolTip("")
         self.grid.itemDoubleClicked.connect(lambda it: self.addRequested.emit([archive.path_of(it.data(ROLE_REL))]))
         self.grid.itemSelectionChanged.connect(self._update_buttons)
+        self.grid.keyAction.connect(self._key_action)
+        self.grid.thumbSizeChanged.connect(self._grid_thumb_changed)
+        self.thumb_size.setValue(self.grid.thumb)
+        self.thumb_size.valueChanged.connect(self.set_thumb_size)
         rl.addWidget(self.grid, 1)
-        hint = QLabel("Reihenfolge: beste und abwechslungsreichste zuerst, eigene Favoriten ganz vorne; bei einem "
-                      "Monat oder Jahr über alle Ordner verteilt; bei einer Suche die passendsten zuerst. „Ähnliche "
-                      "suchen“ (S) findet mehr Fotos wie die ausgewählten. Fotos auf den Fotopool oder die Collage "
-                      "ziehen – oder doppelklicken.")
+        hint = QLabel("Auf die Collage ziehen · Doppelklick: in den Pool · Leertaste: groß")
         hint.setWordWrap(True)
-        hint.setStyleSheet("color: palette(placeholder-text)")
+        hint.setStyleSheet("color: palette(placeholder-text); font-size: 9pt")
+        hint.setToolTip("Reihenfolge: beste und abwechslungsreichste zuerst, eigene Favoriten ganz vorne; bei einem "
+                        "Monat oder Jahr über alle Ordner verteilt; bei einer Suche die passendsten zuerst. "
+                        "✓ vor dem Namen: schon in einer Collage verwendet.\n\n"
+                        "Tasten: Enter in den Fotopool · Leertaste groß · F Favorit · H ausblenden · "
+                        "S ähnliche suchen · O Hoch-/Querformat · Strg+Mausrad Vorschaugröße")
         rl.addWidget(hint)
-        btns = QHBoxLayout()
-        self.big_btn = QPushButton("Groß anzeigen")
+
+        self.big_btn = QPushButton("Groß")
         self.big_btn.setToolTip("Das Foto groß zeigen, um Details zu sehen (Leertaste); Pfeiltasten blättern, "
                                 "Enter legt es in den Fotopool")
         self.big_btn.clicked.connect(lambda: self.show_preview())
-        self.similar_btn = QPushButton("Ähnliche suchen")
+        self.similar_btn = QPushButton("Ähnliche")
         self.similar_btn.setToolTip("Fotos suchen, auf denen etwas Ähnliches zu sehen ist wie auf den ausgewählten "
-                                    "(Taste S) – im gewählten Ordner, Monat oder Jahr; links ein anderes Jahr "
+                                    "(Taste S) – im gewählten Ordner, Monat oder Jahr; oben ein anderes Jahr "
                                     "wählen, um dort weiterzusuchen. Mehrere Beispielfotos treffen besser; ein "
                                     "Suchtext dazu („Trabant“) hilft zusätzlich.")
         self.similar_btn.clicked.connect(lambda: self.find_similar(self.grid.selected_rels()))
-        self.fav_btn = QPushButton("★ Favorit")
+        self.fav_btn = QPushButton("★")
         self.fav_btn.setToolTip("Favoriten stehen immer vorne (Taste F)")
         self.fav_btn.clicked.connect(lambda: self._mark(1))
         self.hide_btn = QPushButton("Ausblenden")
         self.hide_btn.setToolTip("Dieses Foto nicht mehr vorschlagen (Taste H)")
         self.hide_btn.clicked.connect(lambda: self._mark(-1))
-        self.add_btn = QPushButton("Ausgewählte in den Fotopool")
+        self.add_btn = QPushButton("In den Pool")
+        self.add_btn.setToolTip("Die ausgewählten Fotos in den Fotopool legen (Enter, Doppelklick)")
         self.add_btn.clicked.connect(lambda: self._add(self.grid.selected_rels()))
-        self.add_all_btn = QPushButton("Alle angezeigten in den Fotopool")
+        self.add_all_btn = QPushButton("Alle in den Pool")
+        self.add_all_btn.setToolTip("Alle angezeigten Fotos in den Fotopool legen")
         self.add_all_btn.clicked.connect(lambda: self._add([e.rel for e in self._entries]))
-        self.open_btn = QPushButton("Ganzen Ordner öffnen")
+        self.open_btn = QPushButton("Ordner öffnen")
         self.open_btn.clicked.connect(self._open_folder)
-        for b in (self.big_btn, self.similar_btn, self.fav_btn, self.hide_btn):
-            btns.addWidget(b)
-        btns.addStretch(1)
-        for b in (self.open_btn, self.add_all_btn, self.add_btn):
-            btns.addWidget(b)
-        rl.addLayout(btns)
-        split.addWidget(right)
-        split.setStretchFactor(1, 1)
-        split.setSizes([330, 910])
-        lay.addWidget(split, 1)
-        QShortcut(QKeySequence("Space"), self, lambda: self.show_preview())
-        QShortcut(QKeySequence("F"), self, lambda: self._mark(1))
-        QShortcut(QKeySequence("H"), self, lambda: self._mark(-1))
-        QShortcut(QKeySequence("S"), self, lambda: self.find_similar(self.grid.selected_rels()))
-        QShortcut(QKeySequence("O"), self, lambda: self.shape.setCurrentIndex((self.shape.currentIndex() + 1) % self.shape.count()))
+        for buttons in ((self.big_btn, self.similar_btn, self.fav_btn, self.hide_btn),
+                        (self.add_btn, self.add_all_btn, self.open_btn)):
+            row = QHBoxLayout()
+            row.setSpacing(3)
+            for b in buttons:
+                b.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+                b.setMinimumWidth(b.fontMetrics().horizontalAdvance(b.text()) + 14)
+                if b is self.fav_btn:
+                    b.setFixedWidth(max(32, b.minimumWidth()))
+                row.addWidget(b, 0 if b is self.fav_btn else 1)
+            rl.addLayout(row)
+
+        self.split = QSplitter(Qt.Orientation.Vertical)
+        self.split.addWidget(self.tree_box)
+        self.split.addWidget(body)
+        self.split.setCollapsible(1, False)
+        self.split.setStretchFactor(1, 1)
+        self.split.setSizes([230, 470])
+        lay.addWidget(self.split, 1)
         self._show_grade(self.grade.value())
         self.reload()
 
@@ -345,6 +451,7 @@ class ArchiveBrowser(QDialog):
         if force:
             self.archive.refresh(force=True, wait=False)
             self._await_copy(self.archive.generation)
+        self._generation = self.archive.generation
         self._cache.clear()
         self._emb_cache.clear()
         self._place_cache.clear()
@@ -449,7 +556,7 @@ class ArchiveBrowser(QDialog):
         if self.archive.copying():
             QTimer.singleShot(500, lambda: self._await_copy(before))
         elif self.archive.generation != before and self.isVisible():
-            self.reload()
+            self.reload()  # hidden (the pool tab is shown): reloads when it is shown again
 
     def current_scope(self) -> str | None:
         item = self.tree.currentItem() if hasattr(self, "tree") else None
@@ -483,7 +590,7 @@ class ArchiveBrowser(QDialog):
     # ------------------------------------------------------------------ photos
     def _show_scope(self, item) -> None:
         if item is None:
-            self.title.setText("Links ein Jahr, einen Monat oder einen Ordner auswählen")
+            self._set_scope_text("Jahr, Monat oder Ordner wählen")
             self._entries = []
             self.grid.clear()
             self.summary.setText("")
@@ -492,11 +599,11 @@ class ArchiveBrowser(QDialog):
         key = item.data(0, ROLE_SCOPE)
         folders = item.data(0, ROLE_FOLDERS) or []
         if key.startswith("f:"):
-            self.title.setText(item.data(0, ROLE_FOLDER) or "(Hauptordner)")
+            self._set_scope_text(item.data(0, ROLE_FOLDER) or "(Hauptordner)")
         elif key.startswith("m:"):
-            self.title.setText(f"{item.text(0)} {key[2:6]} · {len(folders)} Ordner")
+            self._set_scope_text(f"{item.text(0)} {key[2:6]} · {len(folders)} Ordner")
         else:
-            self.title.setText(f"{item.text(0)} · {len(folders)} Ordner")
+            self._set_scope_text(f"{item.text(0)} · {len(folders)} Ordner")
         self._fill_tags(self._scope_entries())
         self._fill()
 
@@ -569,7 +676,7 @@ class ArchiveBrowser(QDialog):
         for e in ch.entries:
             item = QListWidgetItem()
             item.setData(ROLE_REL, e.rel)
-            item.setSizeHint(QSize(THUMB + 12, THUMB + 50))  # room for two lines under every photo
+            item.setSizeHint(self.grid.item_size())
             self._decorate(item, e)
             img = self._thumbs.get(e.rel)
             item.setIcon(QIcon(QPixmap.fromImage(img)) if img is not None else QIcon(self._placeholder))
@@ -578,6 +685,7 @@ class ArchiveBrowser(QDialog):
             if img is None:
                 self._request(e)
         self.summary.setText(self._summary(ch))
+        self._update_filter_info()
         self._update_buttons()
 
     def _summary(self, ch: Choice) -> str:
@@ -630,7 +738,7 @@ class ArchiveBrowser(QDialog):
     def _decorate(self, item: QListWidgetItem, e: Entry) -> None:
         mark = self.archive.favourites().get(e.rel, 0)
         name = e.rel.rsplit("/", 1)[-1]
-        prefix = "★ " if mark > 0 else ("⊘ " if mark < 0 else "")
+        prefix = ("✓ " if e.rel in self._used else "") + ("★ " if mark > 0 else ("⊘ " if mark < 0 else ""))
         second = []
         if (e.junk or 0.0) >= 0.5:
             second.append(f"⚠ {e.tag or 'Screenshot/Dokument'}?")
@@ -667,6 +775,9 @@ class ArchiveBrowser(QDialog):
         elif r is not None and self._searching():
             fit = "sehr gut" if r >= search.VERY_GOOD else "gut" if r >= search.GOOD else "vielleicht"
             tip.append(f"Passt zur Suche: {fit}")
+        if e.rel in self._used:
+            where = self._used[e.rel]
+            tip.append(f"✓ Schon verwendet: {where}" if where else "✓ Schon in der Collage")
         if mark > 0:
             tip.append("★ Favorit")
         elif mark < 0:
@@ -868,8 +979,9 @@ class ArchiveBrowser(QDialog):
         fav = self.archive.favourites()
         all_fav = bool(rels) and all(fav.get(r, 0) > 0 for r in rels)
         all_hidden = bool(rels) and all(fav.get(r, 0) < 0 for r in rels)
-        self.fav_btn.setText("★ Kein Favorit mehr" if all_fav else "★ Favorit")
-        self.hide_btn.setText("Wieder vorschlagen" if all_hidden else "Ausblenden")
+        self.fav_btn.setText("☆" if all_fav else "★")
+        self.fav_btn.setToolTip("Kein Favorit mehr (Taste F)" if all_fav else "Favoriten stehen immer vorne (Taste F)")
+        self.hide_btn.setText("Wieder zeigen" if all_hidden else "Ausblenden")
 
     def _mark(self, value: int) -> None:
         """Toggle favourite (1) or hidden (-1) for the selected photos."""
@@ -959,9 +1071,123 @@ class ArchiveBrowser(QDialog):
         if folder is not None:
             self.openFolderRequested.emit(self.archive.root / folder)
 
-    def closeEvent(self, event) -> None:
+    # ------------------------------------------------------------------ side bar
+    def _set_scope_text(self, text: str) -> None:
+        self._scope_text = text
+        self._update_scope_btn()
+
+    def _update_scope_btn(self) -> None:
+        arrow = "▾" if self.tree_box.isVisibleTo(self) else "▸"
+        width = max(40, self.scope_btn.width() - 16)
+        text = self.scope_btn.fontMetrics().elidedText(f"{arrow} {self._scope_text}", Qt.TextElideMode.ElideMiddle, width)
+        self.scope_btn.setText(text.replace("&", "&&"))
+        self.scope_btn.setToolTip(self._scope_text + "\n\nKlick: Baum mit Jahren, Monaten und Ordnern zeigen oder "
+                                  "einklappen. Doppelklick oder Enter auf einen Eintrag wählt ihn und klappt ein.")
+
+    def _show_tree(self, show: bool) -> None:
+        self.tree_box.setVisible(show)
+        if self.scope_btn.isChecked() != show:
+            self.scope_btn.blockSignals(True)
+            self.scope_btn.setChecked(show)
+            self.scope_btn.blockSignals(False)
+        self._update_scope_btn()
+        if show:
+            self.tree.setFocus()
+        else:
+            self.grid.setFocus()
+
+    def fold_tree(self) -> None:
+        """A year, month or folder is chosen: make room for the photos."""
+        self._show_tree(False)
+
+    def _show_filters(self, show: bool) -> None:
+        self.filter_box.setVisible(show)
+        self.filter_btn.setArrowType(Qt.ArrowType.DownArrow if show else Qt.ArrowType.RightArrow)
+
+    def _update_filter_info(self) -> None:
+        """The filters in effect, in one line next to the folded filter button."""
+        parts = []
+        if self.min_grade() is not None:
+            parts.append(f"KI ab {self.grade_label.text()}")
+        for c in (self.tag, self.faces, self.shape):
+            if c.currentIndex() > 0:
+                parts.append(c.currentText().split(" (")[0])
+        if self.show_junk.isChecked():
+            parts.append("mit Screenshots")
+        if self.show_hidden.isChecked():
+            parts.append("mit Ausgeblendeten")
+        text = f"beste {self.count.value()}" + "".join(f" · {p}" for p in parts)
+        self.filter_info.setText(text)
+        self.filter_info.setToolTip(text)
+
+    def _key_action(self, action: str) -> None:
+        if action == "preview":
+            self.show_preview()
+        elif action == "favourite":
+            self._mark(1)
+        elif action == "hide":
+            self._mark(-1)
+        elif action == "similar":
+            self.find_similar(self.grid.selected_rels())
+        elif action == "shape":
+            self.shape.setCurrentIndex((self.shape.currentIndex() + 1) % self.shape.count())
+        elif action == "add":
+            self._add(self.grid.selected_rels())
+
+    def set_thumb_size(self, size: int) -> None:
+        self.grid.set_thumb_size(size)
+        if self.thumb_size.value() != self.grid.thumb:
+            self.thumb_size.blockSignals(True)
+            self.thumb_size.setValue(self.grid.thumb)
+            self.thumb_size.blockSignals(False)
+        self.thumbSizeChanged.emit(self.grid.thumb)
+
+    def _grid_thumb_changed(self, size: int) -> None:
+        self.set_thumb_size(size)
+
+    def set_used(self, used: dict[Path, str]) -> None:
+        """Mark photos that are in a collage already: {path: "Jan, Mär"} ("" = this collage)."""
+        root = self.archive.root
+        marks = {}
+        for path, where in used.items():
+            try:
+                marks[Path(path).relative_to(root).as_posix()] = where
+            except ValueError:  # not from the archive
+                pass
+        if marks == self._used:
+            return
+        changed = set(marks) | set(self._used)
+        self._used = marks
+        entries = {e.rel: e for e in self._entries}
+        for rel in changed:
+            item = self._items.get(rel)
+            if item is not None and rel in entries:
+                self._decorate(item, entries[rel])
+
+    def eventFilter(self, obj, event) -> bool:
+        if (obj is self.tree and event.type() == QEvent.Type.KeyPress
+                and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Escape)):
+            self.fold_tree()
+            return True
+        return super().eventFilter(obj, event)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._update_scope_btn()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        if self.archive.generation != self._generation and not self.archive.copying():
+            self.reload()  # a newer state arrived while the pool tab was shown
+        self._update_scope_btn()
+
+    def shutdown(self) -> None:
+        """Stop loading previews (the main window closes)."""
         if self._viewer is not None:
             self._viewer.close()
         self._pool.clear()
         self._pool.waitForDone(2000)
+
+    def closeEvent(self, event) -> None:
+        self.shutdown()
         super().closeEvent(event)

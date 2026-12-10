@@ -1044,8 +1044,10 @@ def test_archive_browser_best_photos_into_pool(app, win, tmp_path, monkeypatch):
     # the archive is found from the opened folder, no question asked
     monkeypatch.setattr(w, "_ask_archive_root", lambda: pytest.fail("should find the archive"))
     w.archive_browser()
-    b = w._browser
+    b = w._archive_panel
     wait(app, lambda: b.isVisible())
+    # a tab of the left side bar, not a window of its own
+    assert w.photo_tabs.currentWidget() is w.archive_tab and b.window() is w
     assert "11 Fotos in 2 Ordnern" in b.state.text()
     # newest folder first
     assert b.current_folder() == "2026/26-07-02 Ostsee"
@@ -1123,7 +1125,98 @@ def test_archive_browser_best_photos_into_pool(app, win, tmp_path, monkeypatch):
     monkeypatch.setattr(proxies, "load_proxy", lambda *_a, **_k: pytest.fail("original decoded"))
     img = proxies.build_proxy(folder / "IMG_4.jpg", 320)
     assert max(img.size) == 320
-    b.close()
+    # Strg+B again: back to the pool, and once more to the best photos
+    w.archive_browser()
+    assert w.photo_tabs.currentWidget() is w.pool_tab and not b.isVisible()
+    w.archive_browser()
+    assert w._archive_panel is b and b.isVisible()
+    b.shutdown()
+    arc.forget_archives()
+
+
+def test_archive_panel_side_bar(app, win, tmp_path, monkeypatch):
+    """The best photos sit in the left side bar: the tree folds away, the filters
+    too, keys only count in the grid, used photos are marked, and photos dragged
+    from there go straight into the collage."""
+    from conftest import make_photo
+
+    from collagen.core import archive as arc
+    from collagen.core.archive import ArchiveAnalyzer
+
+    monkeypatch.setenv("COLLAGEN_MODELLE", str(tmp_path / "keine-modelle"))
+    arc.forget_archives()
+    root = tmp_path / "Fotos"
+    d = root / "2026" / "26-03-01 Radtour"
+    d.mkdir(parents=True)
+    for i in range(5):
+        make_photo(d / f"IMG_{i}.jpg", (1600, 1200), (40 * i, 120, 200 - 30 * i), date=f"2026:03:01 1{i}:00:00")
+    an = ArchiveAnalyzer(root, ["2026"], workers=2, log=lambda _m: None)
+    an.run()
+    an.close()
+    w = win
+    monkeypatch.setattr(w, "_archive_root", lambda: root)
+    # opening the tab by hand opens the archive known already
+    w.photo_tabs.setCurrentWidget(w.archive_tab)
+    b = w._archive_panel
+    assert b is not None and b.isVisible() and not w.archive_hint.isVisible()
+    assert "Radtour" in b.scope_btn.text()
+
+    # the tree folds away when a folder is chosen; the button brings it back
+    assert b.tree_box.isVisible()
+    b.fold_tree()
+    assert not b.tree_box.isVisible() and not b.scope_btn.isChecked() and b.scope_btn.text().startswith("▸")
+    b.scope_btn.click()
+    assert b.tree_box.isVisible() and b.scope_btn.text().startswith("▾")
+    folder = b.tree.findItems("Radtour", Qt.MatchFlag.MatchContains | Qt.MatchFlag.MatchRecursive)[0]
+    b.tree.setCurrentItem(folder)
+    b.tree.setFocus()
+    QTest.keyClick(b.tree, Qt.Key.Key_Return)
+    assert not b.tree_box.isVisible()
+
+    # filters: folded, one line says what is in effect
+    assert not b.filter_box.isVisible() and b.filter_info.text() == "beste 12"
+    b.filter_btn.click()
+    assert b.filter_box.isVisible()
+    b.shape.setCurrentIndex(2)
+    assert "Querformat" in b.filter_info.text()
+    b.shape.setCurrentIndex(0)
+    b.filter_btn.click()
+
+    # preview size: slider and Ctrl+wheel, remembered
+    b.thumb_size.setValue(200)
+    assert b.grid.thumb == 200 and b.grid.item(0).sizeHint().width() == 212
+    assert int(w.settings.value("archiveThumb")) == 200
+
+    # F in the grid: favourite – not "Freiform" of the collage
+    open_and_fill(app, w, d)
+    w.archive_browser()  # back to the pool …
+    w.archive_browser()  # … and to the best photos
+    assert w.photo_tabs.currentWidget() is w.archive_tab
+    b.grid.setFocus()
+    b.grid.setCurrentRow(0)
+    b.grid.item(0).setSelected(True)
+    rel = b._entries[0].rel
+    QTest.keyClick(b.grid, Qt.Key.Key_F)
+    assert not w.canvas.freeform
+    assert b.archive.favourites().get(rel, 0) > 0
+    QTest.keyClick(b.grid, Qt.Key.Key_F)
+    assert b.archive.favourites().get(rel, 0) == 0
+
+    # photos in the collage are marked
+    used = {p.relative_to(root).as_posix() for p in w.project.active_photos()}
+    assert used and all(b._items[r].text().startswith("✓") for r in used if r in b._items)
+
+    # dragging from the grid gives the files; dropped on the collage they are used
+    item = b.grid.item(0)
+    md = b.grid.mimeData([item])
+    assert [Path(u.toLocalFile()) for u in md.urls()] == [root / item.data(Qt.ItemDataRole.UserRole)]
+
+    # the settings bar on the right can go away (F9) for room
+    assert w.settings_dock.isVisible()
+    w.settings_dock.toggleViewAction().trigger()
+    assert not w.settings_dock.isVisible()
+    w.settings_dock.toggleViewAction().trigger()
+    assert w.settings_dock.isVisible()
     arc.forget_archives()
 
 
@@ -1137,7 +1230,7 @@ def test_archive_browser_search(app, tmp_path, monkeypatch):
     from collagen.core import ai, search
     from collagen.core import archive as arc
     from collagen.core.archive import ArchiveAnalyzer, open_archive
-    from collagen.gui.archiveui import ArchiveBrowser
+    from collagen.gui.archiveui import ArchivePanel
 
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
     monkeypatch.setenv("COLLAGEN_MODELLE", str(tmp_path / "modelle"))
@@ -1175,7 +1268,7 @@ def test_archive_browser_search(app, tmp_path, monkeypatch):
 
     monkeypatch.setattr(search, "download", fake_download)
 
-    b = ArchiveBrowser(arch)
+    b = ArchivePanel(arch)
     b.show()
     wait(app, lambda: b.isVisible())
     assert b.grid.count() == 5
@@ -1223,7 +1316,7 @@ def test_archive_browser_find_similar(app, tmp_path, monkeypatch):
     from collagen.core import ai, search
     from collagen.core import archive as arc
     from collagen.core.archive import ArchiveAnalyzer, open_archive
-    from collagen.gui.archiveui import ArchiveBrowser
+    from collagen.gui.archiveui import ArchivePanel
 
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
     monkeypatch.setenv("COLLAGEN_MODELLE", str(tmp_path / "modelle"))
@@ -1244,7 +1337,7 @@ def test_archive_browser_find_similar(app, tmp_path, monkeypatch):
     monkeypatch.setattr(search, "get_encoder", lambda: pytest.fail("no language model for examples"))
     monkeypatch.setattr(search, "model_ready", lambda folder=None: False)
 
-    b = ArchiveBrowser(open_archive(root))
+    b = ArchivePanel(open_archive(root))
     b.show()
     wait(app, lambda: b.isVisible())
     may = b.tree.findItems("Treffen", Qt.MatchFlag.MatchContains | Qt.MatchFlag.MatchRecursive)[0]
@@ -1275,7 +1368,7 @@ def test_archive_browser_search_by_place(app, tmp_path, monkeypatch):
     from collagen.core import archive as arc
     from collagen.core import search
     from collagen.core.archive import ArchiveAnalyzer, open_archive
-    from collagen.gui.archiveui import ArchiveBrowser
+    from collagen.gui.archiveui import ArchivePanel
 
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
     monkeypatch.setenv("COLLAGEN_MODELLE", str(tmp_path / "modelle"))
@@ -1291,7 +1384,7 @@ def test_archive_browser_search_by_place(app, tmp_path, monkeypatch):
     an.close()
     monkeypatch.setattr(search, "get_encoder", lambda: pytest.fail("no language model for places"))
 
-    b = ArchiveBrowser(open_archive(root))
+    b = ArchivePanel(open_archive(root))
     b.show()
     wait(app, lambda: b.isVisible())
     assert "3 mit Aufnahmeort" in b.state.text()
