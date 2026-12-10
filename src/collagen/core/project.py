@@ -311,6 +311,82 @@ class Project:
         if lb:
             self.locked.add(pa)
 
+    def shared_line(self, a: int, b: int, tol: float = 0.5) -> tuple[bool, list[int]] | None:
+        """The row (or column) that cells a and b share: (vertical, indices from a to b in
+        reading order). A row are unrotated cells with the same top and bottom edge, with
+        nothing else in between. None if a and b do not share one."""
+        n = len(self.cells)
+        if a == b or not (0 <= a < n and 0 <= b < n):
+            return None
+        ra, rb = self.cells[a].rect, self.cells[b].rect
+        for vertical in (False, True):
+            def span(r: Rect) -> tuple[float, float]:  # across the line
+                return (r.x, r.w) if vertical else (r.y, r.h)
+
+            def along(r: Rect) -> tuple[float, float]:
+                return (r.y, r.h) if vertical else (r.x, r.w)
+
+            sa = span(ra)
+            if abs(sa[0] - span(rb)[0]) > tol or abs(sa[1] - span(rb)[1]) > tol:
+                continue
+            band = [
+                i for i, c in enumerate(self.cells)
+                if abs(c.angle) < 0.01 and abs(span(c.rect)[0] - sa[0]) <= tol and abs(span(c.rect)[1] - sa[1]) <= tol
+            ]
+            if a not in band or b not in band:
+                continue
+            band.sort(key=lambda i: along(self.cells[i].rect)[0])
+            ia, ib = band.index(a), band.index(b)
+            seg = band[min(ia, ib) : max(ia, ib) + 1]
+            # nothing else may reach into the stretch between them
+            r0, r1 = along(self.cells[seg[0]].rect), along(self.cells[seg[-1]].rect)
+            lo, hi = r0[0], r1[0] + r1[1]
+            for i, c in enumerate(self.cells):
+                if i in seg:
+                    continue
+                s, al = span(c.rect), along(c.rect)
+                if s[0] < sa[0] + sa[1] - tol and s[0] + s[1] > sa[0] + tol and al[0] < hi - tol and al[0] + al[1] > lo + tol:
+                    break
+            else:
+                return vertical, seg
+        return None
+
+    def move_plan(self, src: int, dst: int, after: bool) -> tuple[bool, list[int], list[int]] | None:
+        """(vertical, cells of the stretch in place order, their new order) for move_cell,
+        or None if nothing would move."""
+        line = self.shared_line(src, dst)
+        if line is None:
+            return None
+        vertical, seg = line
+        order = [i for i in seg if i != src]
+        order.insert(order.index(dst) + (1 if after else 0), src)
+        return None if order == seg else (vertical, seg, order)
+
+    def move_cell(self, src: int, dst: int, after: bool) -> bool:
+        """Move cell src in front of (or after) cell dst in the row or column they share.
+        Every cell keeps its size, the ones in between move up; the gaps stay. Returns
+        False (and changes nothing) if they share no row or column or the order stays."""
+        plan = self.move_plan(src, dst, after)
+        if plan is None:
+            return False
+        vertical, seg, order = plan
+        rects = [self.cells[i].rect for i in seg]
+        if vertical:
+            gaps = [rects[j + 1].y - (rects[j].y + rects[j].h) for j in range(len(rects) - 1)] + [0.0]
+            pos = rects[0].y
+            for i, g in zip(order, gaps):
+                r = self.cells[i].rect
+                self.cells[i].rect = Rect(r.x, pos, r.w, r.h)
+                pos += r.h + g
+        else:
+            gaps = [rects[j + 1].x - (rects[j].x + rects[j].w) for j in range(len(rects) - 1)] + [0.0]
+            pos = rects[0].x
+            for i, g in zip(order, gaps):
+                r = self.cells[i].rect
+                self.cells[i].rect = Rect(pos, r.y, r.w, r.h)
+                pos += r.w + g
+        return True
+
     def restack(self, index: int, front: bool) -> int:
         """Bring a cell to the front (drawn last) or send it to the back; returns its new index."""
         if not 0 <= index < len(self.cells):

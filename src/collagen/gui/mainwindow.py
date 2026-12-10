@@ -655,6 +655,7 @@ class MainWindow(QMainWindow):
         c = self.canvas
         c.cropChanged.connect(self._on_crop)
         c.swapRequested.connect(self._on_swap)
+        c.moveRequested.connect(self._on_move)
         c.photosDropped.connect(self._on_photos_dropped)
         c.removeRequested.connect(self._remove_cell)
         c.dragHint.connect(
@@ -1951,6 +1952,11 @@ class MainWindow(QMainWindow):
 
     def _on_swap(self, a: int, b: int) -> None:
         self.change("Fotos tauschen", lambda: self.project.swap_cells(a, b))
+
+    def _on_move(self, src: int, dst: int, after: bool) -> None:
+        """A cell dropped next to another one of its row (column): it moves there with its size."""
+        if self.project.move_plan(src, dst, after) is not None:
+            self.change("Foto verschieben", lambda: self.project.move_cell(src, dst, after))
 
     def _on_photos_dropped(self, paths: list[Path], cell: int, replace: bool) -> None:
         """Photos dragged from the pool onto the collage."""

@@ -1037,3 +1037,52 @@ def test_palette_from_photos():
     assert all(len(c) == 7 and c.startswith("#") for c in sug["background"] + sug["frame"])
     assert mix("#000000", "#ffffff", 0.5) == "#808080" and len(SEASON) == 13
     assert suggestions([]) == {"background": [], "frame": [], "gradient": []}
+
+
+def test_move_cell_in_row():
+    from collagen.core.project import Project, ProjectCell
+
+    prj = Project()
+    # like the bottom row of a mosaic: wide night shot, two portraits; a full-width photo above
+    prj.cells = [
+        ProjectCell(Rect(0, 0, 200, 100), Path("top.jpg")),
+        ProjectCell(Rect(0, 103, 120, 80), Path("night.jpg")),
+        ProjectCell(Rect(123, 103, 37, 80), Path("girl.jpg")),
+        ProjectCell(Rect(163, 103, 37, 80), Path("bike.jpg")),
+    ]
+    assert prj.shared_line(3, 1) == (False, [1, 2, 3])
+    assert prj.shared_line(0, 1) is None  # different rows
+    assert prj.move_plan(3, 2, True) is None  # already there
+    assert prj.move_cell(3, 1, after=False)
+    by = {c.path.name: c.rect.to_list() for c in prj.cells}
+    assert by["bike.jpg"] == pytest.approx([0, 103, 37, 80])
+    assert by["night.jpg"] == pytest.approx([40, 103, 120, 80])
+    assert by["girl.jpg"] == pytest.approx([163, 103, 37, 80])
+    assert by["top.jpg"] == pytest.approx([0, 0, 200, 100])
+    # a column works the same way
+    prj.cells = [
+        ProjectCell(Rect(0, 0, 50, 30), Path("a.jpg")),
+        ProjectCell(Rect(0, 33, 50, 60), Path("b.jpg")),
+    ]
+    assert prj.move_cell(1, 0, after=False)
+    assert [v for c in prj.cells for v in c.rect.to_list()] == pytest.approx([0, 63, 50, 30, 0, 0, 50, 60])
+
+
+def test_move_cell_needs_a_free_stretch():
+    from collagen.core.project import Project, ProjectCell
+
+    prj = Project()
+    # same band, but a tall cell stands between them: no reordering across it
+    prj.cells = [
+        ProjectCell(Rect(0, 0, 40, 40), Path("a.jpg")),
+        ProjectCell(Rect(43, 0, 40, 83), Path("tall.jpg")),
+        ProjectCell(Rect(86, 0, 40, 40), Path("b.jpg")),
+    ]
+    assert prj.shared_line(0, 2) is None
+    assert not prj.move_cell(2, 0, after=False)
+    # rotated cells (free arrangement) do not form rows
+    prj.cells = [
+        ProjectCell(Rect(0, 0, 40, 40), Path("a.jpg"), angle=5.0),
+        ProjectCell(Rect(43, 0, 40, 40), Path("b.jpg")),
+    ]
+    assert prj.shared_line(1, 0) is None
