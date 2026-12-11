@@ -3141,8 +3141,47 @@ class MainWindow(QMainWindow):
             "<p>Läuft komplett offline. Originalfotos werden nie verändert.</p>",
         )
 
+    def _ask_unused_on_close(self, count: int) -> str:
+        """On closing: "remove", "keep" or "cancel" for the ``count`` unused photos in the pool."""
+        where = "auf keinem Kalenderblatt verwendet werden" if self.calendar is not None else "nicht in der Collage sind"
+        box = QMessageBox(self)
+        box.setWindowTitle("Unbenutzte Fotos im Fotopool")
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setText(
+            f"Im Fotopool {'liegen' if count != 1 else 'liegt'} {count} Foto{'s' if count != 1 else ''}, "
+            f"die {where}.\n\nSollen sie im Fotopool bleiben? Entfernte Fotos werden beim nächsten Öffnen "
+            "nicht mehr geladen – das Projekt öffnet schneller. Die Fotos selbst bleiben auf der Festplatte, "
+            "und ein beobachteter Ordner holt sie nicht zurück.")
+        b_keep = box.addButton("Im Pool lassen", QMessageBox.ButtonRole.AcceptRole)
+        b_remove = box.addButton(f"Entfernen ({count})", QMessageBox.ButtonRole.DestructiveRole)
+        box.addButton("Abbrechen", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(b_keep)
+        box.exec()
+        clicked = box.clickedButton()
+        return "remove" if clicked == b_remove else "keep" if clicked == b_keep else "cancel"
+
+    def _trim_pool_on_close(self) -> bool:
+        """Ask whether the unused photos stay in the pool, so that the project does not
+        load them again every time. False if the user cancels closing."""
+        cal = self.calendar
+        if cal is not None:
+            count = 0 if cal.is_empty() else sum(len(u) for u in cal.unused_photos().values())
+        else:
+            count = len(self.project.unused_photos())
+        if not count:
+            return True
+        choice = self._ask_unused_on_close(count)
+        if choice != "remove":
+            return choice == "keep"
+        was_clean = self.undo.isClean()
+        self.change("Unbenutzte Fotos entfernen",
+                    lambda: cal.remove_unused() if cal is not None else self.project.remove_unused())
+        if was_clean and self.project_path is not None:  # saved before: keep it that way, without asking again
+            return self.save_project()
+        return True
+
     def closeEvent(self, event) -> None:
-        if not self._maybe_save():
+        if not self._trim_pool_on_close() or not self._maybe_save():
             event.ignore()
             return
         self.clear_recovery()
