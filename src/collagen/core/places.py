@@ -142,10 +142,15 @@ def gazetteer() -> Gazetteer:
         return _gazetteer
 
 
-def normalise(text: str) -> str:
-    """For comparing place names: case, accents and "ß" do not matter."""
+def fold(text: str) -> str:
+    """Case, accents and "ß" do not matter: "März" -> "marz", "Straße" -> "strasse"."""
     t = unicodedata.normalize("NFKD", text.casefold().replace("ß", "ss"))
-    return " ".join("".join(c for c in t if not unicodedata.combining(c)).replace("-", " ").split())
+    return "".join(c for c in t if not unicodedata.combining(c))
+
+
+def normalise(text: str) -> str:
+    """For comparing place names: case, accents, "ß" and hyphens do not matter."""
+    return " ".join(fold(text).replace("-", " ").split())
 
 
 def names_of(p: Place) -> list[tuple[str, str]]:
