@@ -33,6 +33,8 @@ def win(app, tmp_path, monkeypatch):
     QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope, str(tmp_path / "qs"))
     from collagen.gui.mainwindow import MainWindow
 
+    # closing must not stop at the question about unused photos (a modal dialog would block)
+    monkeypatch.setattr(MainWindow, "_ask_unused_on_close", lambda self, count: "keep")
     w = MainWindow()
     w.resize(1400, 900)
     w.show()
@@ -576,6 +578,39 @@ def test_smart_crop_on_canvas(app, win, photo_dir):
     c = w.canvas._cells[moved].crop()
     assert w.project.style.smart_crop
     assert (c.cx, c.cy) == pytest.approx((crops[moved].cx, crops[moved].cy), abs=1e-4)
+
+
+def test_close_asks_about_unused_photos(app, win, photo_dir, tmp_path, monkeypatch):
+    from collagen.core.project import Project
+    from collagen.gui.mainwindow import MainWindow
+
+    w = win
+    w.open_folder(photo_dir)
+    keep = w.project.photos[:2]
+    w.add_to_collage(keep)
+    wait(app, layout_ready(w))
+    path = tmp_path / "p.collagen"
+    w.project_path = path
+    assert w.save_project() and w.undo.isClean()
+    asked = []
+
+    def answer(choice):
+        monkeypatch.setattr(MainWindow, "_ask_unused_on_close", lambda self, n: asked.append(n) or choice)
+
+    answer("cancel")  # stays open, nothing changed
+    assert not w._trim_pool_on_close()
+    assert asked == [3] and len(w.project.photos) == 5 and w.undo.isClean()
+    answer("keep")
+    assert w._trim_pool_on_close() and len(w.project.photos) == 5 and w.undo.isClean()
+    answer("remove")  # out of the pool and saved right away, so closing needs no second question
+    assert w._trim_pool_on_close()
+    assert sorted(w.project.photos) == sorted(keep) and w.undo.isClean()
+    loaded = Project.load(path)
+    assert len(loaded.photos) == 2 and len(loaded.dismissed) == 3
+    asked.clear()
+    assert w._trim_pool_on_close() and not asked  # nothing unused: no question
+    w.undo.undo()  # Strg+Z brings them back
+    assert len(w.project.photos) == 5
 
 
 def test_autosave_and_recovery(app, win, photo_dir, tmp_path, monkeypatch):
