@@ -249,10 +249,11 @@ class ArchivePanel(QWidget):
         tl.setContentsMargins(0, 0, 0, 0)
         tl.setSpacing(3)
         self.filter = QLineEdit()
-        self.filter.setPlaceholderText("Ordner suchen, z. B. Radtour, Oktober, 26-07")
+        self.filter.setPlaceholderText("Ordner suchen, z. B. Radtour, Oktober 2025, 26-07")
         self.filter.setClearButtonEnabled(True)
         self.filter.textChanged.connect(self._apply_filter)
         tl.addWidget(self.filter)
+        self._unfiltered_expanded: set[str] | None = None  # tree state before the folder filter
         self.tree = QTreeWidget()
         self.tree.setHeaderLabels(["Jahr / Monat / Ordner", "Fotos"])
         self.tree.headerItem().setToolTip(1, "Anzahl der analysierten Fotos")
@@ -599,24 +600,51 @@ class ArchivePanel(QWidget):
         return item.data(0, ROLE_FOLDER) if item is not None else None
 
     def _apply_filter(self, text: str) -> None:
-        words = text.lower().split()
+        """Folder filter: every word must appear in the folder or in its month or
+        year ("Oktober 2025", "2025 Radtour"); case, accents and "ß" do not matter.
+        Clearing the filter folds the tree back to how it was before."""
+        words = places.fold(text).split()
+        if words and self._unfiltered_expanded is None:
+            self._unfiltered_expanded = {s for it in self._tree_items() if it.isExpanded()
+                                         if (s := it.data(0, ROLE_SCOPE))}
 
-        def visit(item: QTreeWidgetItem, inherited: bool) -> bool:
-            own = all(w in item.text(0).lower() or w in (item.data(0, ROLE_FOLDER) or "").lower() for w in words)
+        def visit(item: QTreeWidgetItem, context: str, inherited: bool) -> bool:
+            context += " " + places.fold(f"{item.text(0)} {item.data(0, ROLE_FOLDER) or ''}")
+            own = all(w in context for w in words)
             if item.childCount() == 0:
                 hit = own or inherited
                 item.setHidden(not hit)
                 return hit
             any_child = False
             for j in range(item.childCount()):
-                any_child |= visit(item.child(j), inherited or (own and bool(words)))
+                any_child |= visit(item.child(j), context, inherited or (own and bool(words)))
             item.setHidden(not (any_child or own))
             if words and any_child:
                 item.setExpanded(True)
             return any_child or own
 
         for i in range(self.tree.topLevelItemCount()):
-            visit(self.tree.topLevelItem(i), False)
+            visit(self.tree.topLevelItem(i), "", False)
+        if not words and self._unfiltered_expanded is not None:
+            expanded, self._unfiltered_expanded = self._unfiltered_expanded, None
+            for it in self._tree_items():
+                it.setExpanded(it.data(0, ROLE_SCOPE) in expanded)
+            current = self.tree.currentItem()  # chosen while filtering: stays in view
+            parent = current.parent() if current is not None else None
+            while parent is not None:
+                parent.setExpanded(True)
+                parent = parent.parent()
+            if current is not None:
+                self.tree.scrollToItem(current)
+
+    def _tree_items(self) -> list[QTreeWidgetItem]:
+        out: list[QTreeWidgetItem] = []
+        stack = [self.tree.topLevelItem(i) for i in range(self.tree.topLevelItemCount())]
+        while stack:
+            it = stack.pop()
+            out.append(it)
+            stack.extend(it.child(j) for j in range(it.childCount()))
+        return out
 
     # ------------------------------------------------------------------ photos
     def _show_scope(self, item) -> None:

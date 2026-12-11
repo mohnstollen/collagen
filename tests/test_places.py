@@ -120,3 +120,9 @@ def test_cli_search_by_place(tmp_path, capsys):
     assert out.out.strip() == "2026/26-05-01 Reise/IMG_0.jpg" and "Ort: Dresden" in out.err
     assert main(["status", str(root)]) == 0
     assert "mit Ortsangabe: 2" in capsys.readouterr().out
+
+
+def test_fold_ignores_case_accents_and_sharp_s():
+    assert places.fold("Straße im März") == "strasse im marz"
+    assert places.fold("26-07 Radtour") == "26-07 radtour"  # hyphens stay (folder filter)
+    assert places.normalise("Klein-Zschachwitz") == "klein zschachwitz"

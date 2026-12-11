@@ -1261,6 +1261,26 @@ def test_archive_browser_best_photos_into_pool(app, win, tmp_path, monkeypatch):
     b.filter.setText("ostsee")
     assert jan.isHidden()
     b.filter.setText("")
+    # words count across year, month and folder; case, accents and "ß" do not matter
+    ostsee = b.tree.findItems("Ostsee", Qt.MatchFlag.MatchContains | Qt.MatchFlag.MatchRecursive)[0]
+    january = jan.parent()
+    assert january.text(0) == "Januar"
+    b.tree.setCurrentItem(ostsee)
+    january.setExpanded(False)
+    b.filter.setText("Juli 2026")
+    assert not ostsee.isHidden() and jan.isHidden()
+    b.filter.setText("2026 OSTSÉE")
+    assert not ostsee.isHidden() and jan.isHidden()
+    b.filter.setText("januar ostsee")
+    assert ostsee.isHidden() and jan.isHidden()
+    b.filter.setText("Schnée Januar")
+    assert not jan.isHidden()
+    assert ostsee.isHidden() and january.isExpanded()
+    # cleared: everything is shown again and the tree folds back
+    b.filter.setText("")
+    assert not jan.isHidden() and not ostsee.isHidden()
+    assert not january.isExpanded() and year.isExpanded() and ostsee.parent().isExpanded()
+    b.tree.setCurrentItem(jan)
 
     # large view: space, the NAS preview (1600 px), Enter into the pool
     from collagen.gui.viewer import PhotoViewer
