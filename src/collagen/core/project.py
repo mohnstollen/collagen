@@ -9,6 +9,7 @@ from pathlib import Path
 
 from .adjust import Adjust
 from .layout import Cell, Layout, LayoutRequest, Rect, Thresholds
+from .mounts import relocate
 from .photos import PhotoInfo, read_info, scan_folder, sort_photos
 from .profiles import Profile, lidl_a3_portrait
 from .render import Crop, Style, content_area
@@ -496,7 +497,7 @@ class Project:
             p = Path(s)
             if not p.is_absolute() and base is not None:
                 p = Path(os.path.normpath(base / p))
-            return p
+            return relocate(p)
 
         lay = d.get("layout", {})
         th = d.get("thresholds", {})
