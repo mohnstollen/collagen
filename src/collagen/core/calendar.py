@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
+from .mounts import clear_cache as clear_mount_cache, relocate
 from .photos import PhotoInfo, scan_folder
 from .project import FILE_SUFFIX, FILE_VERSION, Project, read_infos
 from .render import ExportReport, export
@@ -265,7 +266,7 @@ class Calendar:
             p = Path(s)
             if not p.is_absolute() and base is not None:
                 p = Path(os.path.normpath(base / p))
-            return p
+            return relocate(p)
 
         cal = cls(pages, int(d.get("current", 0)) % PAGE_COUNT, ab(d.get("root")), bool(d.get("check_duplicates", True)),
                   [ab(s) for s in d.get("shared", [])],
@@ -305,6 +306,7 @@ def load_document(path: Path) -> Project | Calendar:
     if int(data.get("version", 1)) > FILE_VERSION:
         raise ValueError("Die Projektdatei stammt aus einer neueren Version.")
     base = path.parent.resolve()
+    clear_mount_cache()
     if data.get("calendar"):
         return Calendar.from_dict(data, base)
     return Project.from_dict(data, base)
