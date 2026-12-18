@@ -313,11 +313,17 @@ Entscheidung: vorerst unwichtig, da der Kalender-Editor des Anbieters selbst Tex
 | Vorauswahl im MVP? | Vorschlag: **Stufe 1** (Sortieren, Dubletten, Unschärfe) im MVP, **Stufe 2** (automatische Auswahl von N) in Version 2 |
 | Text und Sticker? | Vorerst unwichtig, nach „Später“ verschoben |
 
+### Entschieden (18.12.2026, nach dem Kalender 2027)
+
+| Frage | Entscheidung |
+|---|---|
+| Ampel-Schwellen per Probedruck bestätigen? | Entfällt: Lidl Fotos bietet keinen einfachen Probedruck; Schwellen bleiben wie in 2.3 |
+| Vorauswahl am echten Monat | Hängt von der Fotoanzahl ab: Bei vielen Fotos im Monat ist es einfacher, in die einzelnen Tage (Ordner) zu gehen und dort die Auswahl zu nehmen, statt aus dem ganzen Monat |
+| Paketformat | **Flatpak** |
+
 ### Noch offen
 
-- Ampel-Schwellen nach dem ersten Probedruck bestätigen oder anpassen
-- Gewichtung der Vorauswahl an einem echten Monatsordner (100+ Fotos) kalibrieren
-- AppImage oder Flatpak als primäres Paketformat?
+- Flatpak-Paket bauen
 
 ---
 
