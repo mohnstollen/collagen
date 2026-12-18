@@ -7,7 +7,41 @@ Die fertige Collage wird als **ein Bild** in den Kalender-Editor eingesetzt (z. 
 - Originalfotos werden nie verändert; Projekte verweisen nur auf die Dateien
 - Anforderungen und Entscheidungen: [`docs/anforderungen.md`](docs/anforderungen.md)
 
-## Installation (MX Linux / Debian)
+## Installation als Flatpak (MX Linux / Debian)
+
+Einmalig die Systempakete installieren und das Programm herunterladen:
+
+```bash
+sudo apt install git flatpak flatpak-builder
+```
+
+```bash
+git clone https://github.com/mohnstollen/collagen.git ~/collagen
+```
+
+Flatpak bauen und installieren (beim ersten Mal werden ≈ 1,5 GB KDE-Laufzeit und -SDK von
+Flathub geladen, das Bauen dauert dann ein paar Minuten):
+
+```bash
+~/collagen/flatpak/bauen.sh
+```
+
+Danach steht Collagen im Anwendungsmenü (Grafik) und unter „Öffnen mit“. Aktualisieren:
+
+```bash
+git -C ~/collagen pull && ~/collagen/flatpak/bauen.sh
+```
+
+Im Terminal heißt der Befehl `flatpak run io.github.mohnstollen.Collagen` statt
+`~/collagen/collagen.sh`, z. B. `flatpak run io.github.mohnstollen.Collagen render ORDNER -o januar.jpg`.
+Einstellungen, eigene Profile und Caches teilt das Flatpak mit der Installation ohne Flatpak
+(`~/.config/collagen`, `~/.cache/collagen`). Das Flatpak darf das Home-Verzeichnis, `/mnt`,
+`/media` und vom Dateimanager eingehängte Netzlaufwerke lesen und schreiben.
+`flatpak/bauen.sh --bundle` erzeugt zusätzlich eine Datei `collagen.flatpak` für andere Rechner.
+Wenn du das Flatpak nutzt, trage `install-desktop.sh` nicht zusätzlich ein, sonst erscheint
+Collagen zweimal im Menü (`~/collagen/install-desktop.sh --remove` nimmt den alten Eintrag heraus).
+
+## Installation ohne Flatpak (MX Linux / Debian)
 
 Einmalig die Systempakete installieren:
 

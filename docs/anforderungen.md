@@ -313,11 +313,17 @@ Entscheidung: vorerst unwichtig, da der Kalender-Editor des Anbieters selbst Tex
 | Vorauswahl im MVP? | Vorschlag: **Stufe 1** (Sortieren, Dubletten, Unschärfe) im MVP, **Stufe 2** (automatische Auswahl von N) in Version 2 |
 | Text und Sticker? | Vorerst unwichtig, nach „Später“ verschoben |
 
+### Entschieden (18.12.2026, nach dem Kalender 2027)
+
+| Frage | Entscheidung |
+|---|---|
+| Ampel-Schwellen per Probedruck bestätigen? | Entfällt: Lidl Fotos bietet keinen einfachen Probedruck; Schwellen bleiben wie in 2.3 |
+| Vorauswahl am echten Monat | Hängt von der Fotoanzahl ab: Bei vielen Fotos im Monat ist es einfacher, in die einzelnen Tage (Ordner) zu gehen und dort die Auswahl zu nehmen, statt aus dem ganzen Monat |
+| Paketformat | **Flatpak** |
+
 ### Noch offen
 
-- Ampel-Schwellen nach dem ersten Probedruck bestätigen oder anpassen
-- Gewichtung der Vorauswahl an einem echten Monatsordner (100+ Fotos) kalibrieren
-- AppImage oder Flatpak als primäres Paketformat?
+- nichts (Flatpak umgesetzt, siehe 16)
 
 ---
 
@@ -358,5 +364,6 @@ Entscheidung: vorerst unwichtig, da der Kalender-Editor des Anbieters selbst Tex
 | KI-Bewertung (NAS) | CLIP ViT-B/32 (ONNX, onnxruntime, nur Bildteil) im Docker-Image; LAION-Ästhetik v1 (linear) → Note 1–10; Kategorien per Zero-Shot (Textseite vorab mit `tools/make_clip_categories.py` berechnet), unerwünschte (Screenshot, Dokument, Beleg, Display, Etikett/Code, versehentlich) werden abgewertet und markiert; Bewertung = ½ Technik + ½ Ästhetik (absolut und im Ordner); Rangfolge bestraft gleiche Szenen (Kosinus ≥ 0,82); bestehende Archive werden aus den Vorschaubildern nachbewertet; Embeddings gehen mit in den Schnappschuss (für die Suche); Laptop übernimmt Note, Kategorie und Markierung auch für Fotopool und Auto-Auswahl |
 | CLI | `collagen.sh render ORDNER -o datei.jpg`, `collagen.sh kalender HAUPTORDNER -o EXPORTORDNER`, `collagen.sh archiv analysieren` / `status` / `beste` |
 | MVP-Reste (umgesetzt) | Felder sperren (Platz und Größe bleiben, übrige Fotos werden im freien Raum neu verteilt; auch bei Polaroid/Kreuz und quer), automatisches Speichern (Wiederherstellungsdatei, Angebot nach Absturz), Zoom „ganze Seite“/„100 % Druckgröße“ mit Strg+Mausrad und Verschieben, maximale Dateigröße beim Export (JPEG-Qualität wird gesenkt), Polaroid-Beschriftung in Handschrift (Caveat, OFL) |
+| Flatpak | `flatpak/io.github.mohnstollen.Collagen.yml` auf `org.kde.Platform` 6.10 mit `io.qt.PySide.BaseApp` (PySide6 6.10, numpy, Python 3.13); übrige Pakete als feste Wheels mit SHA-256 (`flatpak/python-deps.json`, erzeugt von `tools/make_flatpak_deps.py`, ohne Abhängigkeiten, die nur Werkzeuge brauchen); QtWebEngine und Bauwerkzeuge entfernt (≈ 650 MB installiert, Bundle ≈ 140 MB); Zugriff auf Home, `/mnt`, `/media`, `/run/media`, GVFS und Netz (Suchmodell); Einstellungen, Profile und Caches in `~/.config|.cache|.local/state/collagen` wie ohne Flatpak; `flatpak/bauen.sh` baut und installiert, `--bundle` erzeugt `collagen.flatpak`; alle Tests laufen im Flatpak |
 
 **Noch nicht umgesetzt:** alles aus „Später“.

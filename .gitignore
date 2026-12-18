@@ -5,3 +5,8 @@ __pycache__/
 build/
 dist/
 .pytest_cache/
+flatpak/build/
+flatpak/repo/
+flatpak/.flatpak-builder/
+.flatpak-builder/
+flatpak/collagen.flatpak

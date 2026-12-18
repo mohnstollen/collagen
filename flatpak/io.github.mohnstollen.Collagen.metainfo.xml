@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.mohnstollen.Collagen</id>
+  <name>Collagen</name>
+  <summary>Druckfertige Foto-Collagen für Kalender</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>LicenseRef-proprietary</project_license>
+  <description>
+    <p>Collagen ordnet Fotos zu druckfertigen Collagen und Fotokalendern an:
+    automatische Layouts, Vorauswahl der besten Fotos, Gesichtserkennung,
+    Suche im Fotoarchiv auf dem NAS.</p>
+  </description>
+  <launchable type="desktop-id">io.github.mohnstollen.Collagen.desktop</launchable>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.1.0" date="2026-12-18"/>
+  </releases>
+</component>

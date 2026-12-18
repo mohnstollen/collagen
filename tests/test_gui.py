@@ -762,7 +762,8 @@ def test_drag_cell_into_row(app, win, photo_dir):
     def event(cls, index: int, frac: float, mods=Qt.KeyboardModifier.NoModifier):
         r = prj.cells[index].rect
         pos = view.mapFromScene(QPointF(r.x + r.w * frac, r.y + r.h / 2))
-        return cls(QPointF(pos), Qt.DropAction.MoveAction, md, Qt.MouseButton.LeftButton, mods)
+        pos = pos if cls is QDragMoveEvent else QPointF(pos)  # PySide 6.10: QDragMoveEvent will QPoint
+        return cls(pos, Qt.DropAction.MoveAction, md, Qt.MouseButton.LeftButton, mods)
 
     md = QMimeData()  # outlives the events, which do not own it
     md.setData(MIME_CELL, QByteArray(str(last).encode()))
