@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Collagen
+GenericName=Foto-Collage
+Comment=Druckfertige Foto-Collagen für Kalender
+Exec=collagen %F
+Icon=io.github.mohnstollen.Collagen
+Terminal=false
+Categories=Graphics;Photography;
+MimeType=image/jpeg;image/png;image/webp;image/tiff;image/heic;image/heif;inode/directory;
+StartupWMClass=collagen

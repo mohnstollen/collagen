@@ -1,0 +1,56 @@
+# Flatpak von Collagen. Bauen und installieren: siehe README.md in diesem Ordner.
+id: io.github.mohnstollen.Collagen
+runtime: org.kde.Platform
+runtime-version: '6.10'
+sdk: org.kde.Sdk
+base: io.qt.PySide.BaseApp
+base-version: '6.10'
+command: collagen
+finish-args:
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  # KI-Modell für die Suche im Fotoarchiv wird beim ersten Suchen geladen
+  - --share=network
+  # Fotos, Projekte und Exporte liegen irgendwo im Home-Verzeichnis
+  - --filesystem=home
+  # NAS: eingehängte Freigaben (fstab/autofs, Dateimanager, GVFS)
+  - --filesystem=/mnt
+  - --filesystem=/media
+  - --filesystem=/run/media
+  - --filesystem=xdg-run/gvfs
+  # dieselben Einstellungen, Profile und Caches wie ohne Flatpak (collagen.sh)
+  - --filesystem=xdg-config/collagen:create
+  - --filesystem=xdg-cache/collagen:create
+  - --filesystem=~/.local/state/collagen:create
+build-options:
+  env:
+    BASEAPP_REMOVE_WEBENGINE: '1'
+cleanup-commands:
+  - /app/cleanup-BaseApp.sh
+  # Werkzeuge zum Bauen von PySide, die Collagen zur Laufzeit nicht braucht
+  - rm -rf /app/include /app/mkspecs /app/lib/cmake /app/lib/pkgconfig /app/lib/libclang* /app/lib/libLLVM*
+  - rm -f /app/bin/shiboken6* /app/bin/find_similar_images.py /app/bin/onnxruntime_test
+modules:
+  - python-deps.json
+
+  - name: collagen
+    buildsystem: simple
+    build-commands:
+      - pip3 install --no-index --no-deps --no-build-isolation --prefix=${FLATPAK_DEST} .
+      - install -Dm755 flatpak/collagen-start.sh ${FLATPAK_DEST}/bin/collagen
+      - install -Dm644 flatpak/${FLATPAK_ID}.desktop -t ${FLATPAK_DEST}/share/applications
+      - install -Dm644 flatpak/${FLATPAK_ID}.metainfo.xml -t ${FLATPAK_DEST}/share/metainfo
+      - install -Dm644 src/collagen/data/collagen.svg ${FLATPAK_DEST}/share/icons/hicolor/scalable/apps/${FLATPAK_ID}.svg
+    sources:
+      - type: dir
+        path: ..
+        skip:
+          - .venv
+          - .flatpak-builder
+          - .git
+          - flatpak/.flatpak-builder
+          - flatpak/collagen.flatpak
+          - flatpak/build
+          - flatpak/repo
