@@ -1,0 +1,54 @@
+{
+  "name": "python-deps",
+  "buildsystem": "simple",
+  "build-commands": [
+    "pip3 install --no-index --no-deps --no-build-isolation --prefix=${FLATPAK_DEST} pillow-13.0.0-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl pillow_heif-1.9.0-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl opencv_python_headless-4.14.0.94-cp37-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl imagehash-5.0.3-py2.py3-none-any.whl pywavelets-1.10.0-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl scipy-1.18.1-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl onnxruntime-1.32.0-cp313-cp313-manylinux_2_28_x86_64.whl flatbuffers-26.12.11-py3-none-any.whl tokenizers-1.0.0-cp311-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl"
+  ],
+  "sources": [
+    {
+      "type": "file",
+      "url": "https://files.pythonhosted.org/packages/ef/fe/f5cdaa2d1c4086e757430f368c271a58ee29cfe7378e7ae7b9d964015c25/pillow-13.0.0-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+      "sha256": "5f56499c1a74d2b862beb0c33b8016f99d095858455df9d21583bbbc1c15b582"
+    },
+    {
+      "type": "file",
+      "url": "https://files.pythonhosted.org/packages/56/95/4a81a8d21993a7da76ec64db477df2c2872b7c96cf8101943d88fe6fd694/pillow_heif-1.9.0-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+      "sha256": "953de30caa85482ed0d76cc94f9ccb41a4b0c0dddffb0426540462613b054060"
+    },
+    {
+      "type": "file",
+      "url": "https://files.pythonhosted.org/packages/de/06/14c8c5d331bc72738683a9b227966aceaa4c6d08752f33d64578aebcb6f8/opencv_python_headless-4.14.0.94-cp37-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+      "sha256": "5e02669eac0ba67b2a22d7245af1e8ee1a2ef1185ee526a063d8f0555224bd52"
+    },
+    {
+      "type": "file",
+      "url": "https://files.pythonhosted.org/packages/9a/9d/2adf8289d774cabec50f19994bf5a5662c227c74c6f408176cfd20be94f6/imagehash-5.0.3-py2.py3-none-any.whl",
+      "sha256": "cd6ccb08e7fb16759444ec6071e468028be82e8c50f01d980ccc5f5f6acac568"
+    },
+    {
+      "type": "file",
+      "url": "https://files.pythonhosted.org/packages/57/b7/4b0bec531c157f5c933df20964a95a793fbd8c933fcc5eddaa0ae9ad35ce/pywavelets-1.10.0-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+      "sha256": "d27de9fd9d76d2dcd2debd12f8ac236697cec82345dbada5a0646821cae8ea85"
+    },
+    {
+      "type": "file",
+      "url": "https://files.pythonhosted.org/packages/41/48/6450ed9243315322bbc19ac57b9b70d66a20bf1d38d124c96bc4bf6af9ea/scipy-1.18.1-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+      "sha256": "fdaf5ea890a6183d0565f51a61799d67081bd5b1cf03c5f4b3fd3732108625c9"
+    },
+    {
+      "type": "file",
+      "url": "https://files.pythonhosted.org/packages/92/74/1f7c51522822e93aa91f633ebcd75688e2deebeca5901b2e6da8a8c5ad7c/onnxruntime-1.32.0-cp313-cp313-manylinux_2_28_x86_64.whl",
+      "sha256": "02ea12a28c069ea8510093d95a7f6ff8126bfd9fc5c0d3381c03b80fb2b424ba"
+    },
+    {
+      "type": "file",
+      "url": "https://files.pythonhosted.org/packages/e6/7f/bcc7654037a71c703a330be75a85a76b0b548c8d0edbfe092a662d268724/flatbuffers-26.12.11-py3-none-any.whl",
+      "sha256": "d66fbef33012bcb895eed8254f91ced8c3d5ef4ed6019ae3fe96195edd53e6b3"
+    },
+    {
+      "type": "file",
+      "url": "https://files.pythonhosted.org/packages/0a/35/1a64a411c89f773603a367272cb1954a4af186b0128dbff6752b3dc26316/tokenizers-1.0.0-cp311-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+      "sha256": "18e87a922f1099519a03c72a515c9798dfdcce3d9cbd9e4d65f4459d958649dd"
+    }
+  ]
+}

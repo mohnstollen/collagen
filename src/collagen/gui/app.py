@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -19,7 +20,7 @@ def run(argv: list[str]) -> int:
     app = QApplication.instance() or QApplication([sys.argv[0]])
     app.setApplicationName("Collagen")
     app.setOrganizationName("collagen")
-    app.setDesktopFileName("collagen")
+    app.setDesktopFileName(os.environ.get("FLATPAK_ID", "collagen"))  # Wayland: Symbol aus dem .desktop
     install_translations(app)
     app.setWindowIcon(QIcon(str(Path(__file__).resolve().parents[1] / "data" / "collagen.svg")))
     app._watchdog = Watchdog(app)  # notes where the program hangs, if it ever does
